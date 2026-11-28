@@ -50,6 +50,10 @@ export class DocumentHandles {
     for (const [handle, entry] of this.entries) if (entry.owner === owner) this.entries.delete(handle);
   }
 
+  has(handle: string): boolean {
+    return this.entries.has(handle);
+  }
+
   /** Number of live handles (for tests and diagnostics). */
   get size(): number {
     return this.entries.size;

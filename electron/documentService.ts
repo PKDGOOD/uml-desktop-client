@@ -3,6 +3,7 @@ import path from 'node:path';
 import { atomicWrite } from './atomicWrite';
 import { DocumentHandles } from './documentHandles';
 import { IPC_LIMITS } from './ipcLimits';
+import { WriteQueue } from './writeQueue';
 
 // =============================================================================
 // Project document operations behind the IPC boundary (A06.02)
@@ -28,12 +29,37 @@ export interface OpenedDocument extends DocumentRef {
   content: string;
 }
 
+/**
+ * Identifies one save request (A06.04). `sequence` increases with every save a
+ * window asks for and orders requests for the same document; `revision` is the
+ * editing revision of the snapshot that was serialized, echoed back unchanged.
+ */
+export interface SaveTicket {
+  sequence: number;
+  revision: number;
+}
+
+/**
+ * `saved`: exactly this ticket's data is now the file. `superseded`: a newer
+ * save of the same document was requested first or while this one waited, so
+ * this older data was not written (the newer request carries newer data).
+ */
+export type SaveOutcome =
+  | ({ status: 'saved' } & SaveTicket)
+  | ({ status: 'superseded'; newerSequence: number } & SaveTicket);
+
 export class DocumentService {
+  /** Highest save sequence requested per handle. */
+  private readonly newest = new Map<string, number>();
+  private readonly queue = new WriteQueue();
+
   constructor(
     private readonly dialogs: DocumentDialogs,
     readonly handles: DocumentHandles = new DocumentHandles(),
     /** Called with an approved path after a successful open or save (recent projects). */
     private readonly remember: (filePath: string) => void = () => {},
+    /** Replaces a file's contents; tests delay or fail it. */
+    private readonly write: (filePath: string, data: string) => Promise<void> = atomicWrite,
   ) {}
 
   async open(owner: number): Promise<OpenedDocument | null> {
@@ -46,26 +72,47 @@ export class DocumentService {
     return { ...ref, content };
   }
 
-  async saveAs(owner: number, suggestedName: string, data: string): Promise<DocumentRef | null> {
+  async saveAs(
+    owner: number, suggestedName: string, data: string, ticket: SaveTicket,
+  ): Promise<(DocumentRef & { saved: SaveOutcome }) | null> {
     const filePath = await this.dialogs.chooseSave(owner, suggestedName);
     if (!filePath) return null;
-    await atomicWrite(filePath, data);
-    return this.issue(owner, filePath);
+    await this.queue.run(filePath, () => this.write(filePath, data));
+    const ref = this.issue(owner, filePath);
+    this.newest.set(ref.handle, ticket.sequence);
+    return { ...ref, saved: { status: 'saved', ...ticket } };
   }
 
-  async save(owner: number, handle: string, data: string): Promise<void> {
+  /**
+   * Writes are serialized per file, and a request older than one already made
+   * for the same handle is never written, so a delayed older save cannot
+   * replace newer data. The outcome names the exact ticket it acknowledges.
+   */
+  async save(owner: number, handle: string, data: string, ticket: SaveTicket): Promise<SaveOutcome> {
     const filePath = this.handles.resolve(owner, handle);
-    await atomicWrite(filePath, data);
-    this.remember(filePath);
+    const newest = this.newest.get(handle);
+    if (newest !== undefined && ticket.sequence <= newest) {
+      return { status: 'superseded', newerSequence: newest, ...ticket };
+    }
+    this.newest.set(handle, ticket.sequence);
+    return this.queue.run(filePath, async (): Promise<SaveOutcome> => {
+      const latest = this.newest.get(handle) ?? ticket.sequence;
+      if (latest !== ticket.sequence) return { status: 'superseded', newerSequence: latest, ...ticket };
+      await this.write(filePath, data);
+      this.remember(filePath);
+      return { status: 'saved', ...ticket };
+    });
   }
 
   release(owner: number, handle: string): void {
     this.handles.release(owner, handle);
+    if (!this.handles.has(handle)) this.newest.delete(handle);
   }
 
   /** The window closed, reloaded or navigated: its handles are stale. */
   forget(owner: number): void {
     this.handles.releaseAll(owner);
+    for (const handle of this.newest.keys()) if (!this.handles.has(handle)) this.newest.delete(handle);
   }
 
   private issue(owner: number, filePath: string): DocumentRef {

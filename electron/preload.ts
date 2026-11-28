@@ -6,6 +6,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 // issued after a native dialog, never by paths (A06.02).
 
 interface DocumentRef { handle: string; name: string }
+type SaveOutcome =
+  | { status: 'saved'; sequence: number; revision: number }
+  | { status: 'superseded'; newerSequence: number; sequence: number; revision: number };
 
 contextBridge.exposeInMainWorld('electronAPI', {
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean> {
@@ -14,11 +17,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openProject(): Promise<(DocumentRef & { content: string }) | null> {
     return ipcRenderer.invoke('ipc:open-project');
   },
-  saveProjectAs(suggestedName: string, data: string): Promise<DocumentRef | null> {
-    return ipcRenderer.invoke('ipc:save-project-as', suggestedName, data);
+  saveProjectAs(suggestedName: string, data: string, sequence: number, revision: number):
+    Promise<(DocumentRef & { saved: SaveOutcome }) | null> {
+    return ipcRenderer.invoke('ipc:save-project-as', suggestedName, data, sequence, revision);
   },
-  saveProject(handle: string, data: string): Promise<void> {
-    return ipcRenderer.invoke('ipc:save-project', handle, data);
+  saveProject(handle: string, data: string, sequence: number, revision: number): Promise<SaveOutcome> {
+    return ipcRenderer.invoke('ipc:save-project', handle, data, sequence, revision);
   },
   releaseDocument(handle: string): Promise<void> {
     return ipcRenderer.invoke('ipc:release-document', handle);

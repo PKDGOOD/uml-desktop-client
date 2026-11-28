@@ -2,7 +2,7 @@ import { ipcMain, dialog, BrowserWindow, webContents } from 'electron';
 import { atomicWrite } from './atomicWrite';
 import { HANDLE_PATTERN } from './documentHandles';
 import type { DocumentDialogs, DocumentService } from './documentService';
-import { registerOperation, text, oneOf, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
+import { registerOperation, text, oneOf, integer, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
 import { IPC_LIMITS } from './ipcLimits';
 
 /**
@@ -15,6 +15,7 @@ import { IPC_LIMITS } from './ipcLimits';
 
 const projectData = text({ maxBytes: IPC_LIMITS.projectBytes });
 const documentHandle = text({ maxBytes: 36, pattern: HANDLE_PATTERN });
+const counter = integer(0, Number.MAX_SAFE_INTEGER);
 
 function windowOf(webContentsId: number): BrowserWindow | null {
   const sender = webContents.fromId(webContentsId);
@@ -87,11 +88,11 @@ export function registerFileIOHandlers(
 
   registerOperation(ipc, policy, {
     channel: 'ipc:save-project-as',
-    args: [text({ maxBytes: IPC_LIMITS.nameBytes }), projectData],
-    names: ['suggested name', 'data'],
-    async run(caller, suggestedName: string, data: string) {
+    args: [text({ maxBytes: IPC_LIMITS.nameBytes }), projectData, counter, counter],
+    names: ['suggested name', 'data', 'sequence', 'revision'],
+    async run(caller, suggestedName: string, data: string, sequence: number, revision: number) {
       try {
-        return await documents.saveAs(caller.webContentsId, suggestedName, data);
+        return await documents.saveAs(caller.webContentsId, suggestedName, data, { sequence, revision });
       } catch (err) {
         throw new Error(`Failed to save project: ${(err as Error).message}`);
       }
@@ -100,11 +101,11 @@ export function registerFileIOHandlers(
 
   registerOperation(ipc, policy, {
     channel: 'ipc:save-project',
-    args: [documentHandle, projectData],
-    names: ['document', 'data'],
-    async run(caller, handle: string, data: string) {
+    args: [documentHandle, projectData, counter, counter],
+    names: ['document', 'data', 'sequence', 'revision'],
+    async run(caller, handle: string, data: string, sequence: number, revision: number) {
       try {
-        await documents.save(caller.webContentsId, handle, data);
+        return await documents.save(caller.webContentsId, handle, data, { sequence, revision });
       } catch (err) {
         throw new Error(`Failed to save project: ${(err as Error).message}`);
       }

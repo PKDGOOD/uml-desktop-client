@@ -49,11 +49,17 @@ interface DocumentRef {
   name: string;
 }
 
+/** The main process's answer to one save (A06.04): it names the exact request. */
+type SaveOutcome =
+  | { status: 'saved'; sequence: number; revision: number }
+  | { status: 'superseded'; newerSequence: number; sequence: number; revision: number };
+
 interface ElectronAPI {
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean>;
   openProject(): Promise<(DocumentRef & { content: string }) | null>;
-  saveProjectAs(suggestedName: string, data: string): Promise<DocumentRef | null>;
-  saveProject(handle: string, data: string): Promise<void>;
+  saveProjectAs(suggestedName: string, data: string, sequence: number, revision: number):
+    Promise<(DocumentRef & { saved: SaveOutcome }) | null>;
+  saveProject(handle: string, data: string, sequence: number, revision: number): Promise<SaveOutcome>;
   releaseDocument(handle: string): Promise<void>;
   getRecentProjects(): Promise<string[]>;
 }
@@ -79,6 +85,8 @@ const App: React.FC = () => {
 
   const [projectDocument, setProjectDocument] = useState<DocumentRef | null>(null);
   const projectDocumentRef = useRef<DocumentRef | null>(null);
+  /** Orders this window's save requests; never reset, so it outlives project sessions. */
+  const saveSequenceRef = useRef(0);
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
   const [selectedElement, setSelectedElement] = useState<DiagramElement | null>(null);
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
@@ -273,11 +281,13 @@ const App: React.FC = () => {
       const snapshot = workspace.documentSnapshot();
       const serialized = writeProjectFile(snapshot.document, { app: 'UML Studio', version: appVersion });
       if (api) {
+        const sequence = ++saveSequenceRef.current;
         const current = projectDocumentRef.current;
+        let outcome: SaveOutcome;
         if (current) {
-          await api.saveProject(current.handle, serialized);
+          outcome = await api.saveProject(current.handle, serialized, sequence, snapshot.revision);
         } else {
-          const saved = await api.saveProjectAs(workspace.project.metadata.name, serialized);
+          const saved = await api.saveProjectAs(workspace.project.metadata.name, serialized, sequence, snapshot.revision);
           if (!saved) {
             setFileNotice(null);
             return;
@@ -288,8 +298,14 @@ const App: React.FC = () => {
             setFileNotice(null);
             return;
           }
-          projectDocumentRef.current = saved;
-          setProjectDocument(saved);
+          projectDocumentRef.current = { handle: saved.handle, name: saved.name };
+          setProjectDocument(projectDocumentRef.current);
+          outcome = saved.saved;
+        }
+        // Only an acknowledgment of exactly this request marks its revision saved.
+        if (outcome.status !== 'saved' || outcome.sequence !== sequence || outcome.revision !== snapshot.revision) {
+          setFileNotice({ text: 'A newer save replaced this one. Changes remain unsaved until it finishes.', error: true });
+          return;
         }
       } else {
         downloadProject(serialized, snapshot.document.project.name);
