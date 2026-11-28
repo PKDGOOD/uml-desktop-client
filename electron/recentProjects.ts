@@ -1,4 +1,5 @@
 import { ipcMain, app } from 'electron';
+import { registerOperation, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -81,16 +82,21 @@ function getManager(): RecentProjectsManager {
   return manager;
 }
 
-export function registerRecentProjectsHandlers(): void {
-  ipcMain.handle('ipc:get-recent-projects', async () => {
-    return getManager().getRecent();
-  });
+/**
+ * Records a dialog-approved project path (A06.02: the renderer no longer sends
+ * paths). A failure to update the list never fails the open or save.
+ */
+export function rememberRecentProject(projectPath: string): void {
+  try {
+    getManager().addRecent(projectPath).catch(() => {});
+  } catch {
+    // No user data directory yet: the recent list is optional.
+  }
+}
 
-  ipcMain.handle('ipc:add-recent-project', async (_event, projectPath: string) => {
-    await getManager().addRecent(projectPath);
-  });
-
-  ipcMain.handle('ipc:remove-recent-project', async (_event, projectPath: string) => {
-    await getManager().removeRecent(projectPath);
+export function registerRecentProjectsHandlers(policy: CallerPolicy, ipc: IpcRegistrar = ipcMain as unknown as IpcRegistrar): void {
+  registerOperation(ipc, policy, {
+    channel: 'ipc:get-recent-projects', args: [], names: [],
+    run: () => getManager().getRecent(),
   });
 }

@@ -39,7 +39,27 @@ Desktop: `App → preload → IPC → fileIO → atomicWrite`. Browser: file inp
 
 History uses `VersionManager + localVersionStorage`. Snapshots stay in the local profile and are not included in `.uml.json` files. They are not automatic crash recovery or portable backups.
 
-Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present; approved-path/sender validation and CSP/navigation hardening are still roadmap work.
+Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present; CSP/navigation hardening is still roadmap work.
+
+### Privileged IPC boundary
+
+The renderer is treated as untrusted input. Data flow: renderer → `window.electronAPI` (`electron/preload.ts`, names operations only) → `ipcRenderer.invoke(channel, ...args)` → `registerOperation` (`electron/ipcPolicy.ts`) → operation in `electron/fileIO.ts` or `electron/recentProjects.ts` → dialog or file system.
+
+`registerOperation` runs these checks, in order, before the operation is called, so a refused call has no privileged side effect:
+
+1. **Caller.** The sending frame still exists, belongs to a window created in `electron/main.ts` (tracked by webContents id until it is destroyed), is that window's main frame (no subframes), and shows the app page: the packaged `dist/index.html` file URL, or the dev server origin in development.
+2. **Arity.** Exactly the declared number of arguments; extra or missing arguments are refused.
+3. **Payload.** Each argument passes its declared check: type, UTF-8 byte ceiling (`electron/ipcLimits.ts`: 16 MiB project, which matches `PROJECT_LIMITS.fileBytes`, 64 MiB export, 1 KiB names, 4 KiB paths), allowed values and pattern.
+
+**Document handles (A06.02).** The renderer never sends a file path. `ipc:open-project` and `ipc:save-project-as` show the native dialog on the calling window; the path the user chose stays in the main process (`electron/documentService.ts`), and the renderer gets an opaque random handle plus the file name for display. `ipc:save-project` writes only to the path behind a handle. A handle belongs to the window it was issued to, and is dropped when the renderer releases it (another project replaced it, or an open was not accepted), when the window reloads or navigates, and when it closes. A fabricated, released, stale or other-window handle gets the same `unknown document` refusal. Recent projects are recorded by the main process from approved paths.
+
+**Atomic replacement (A06.03).** `electron/atomicWrite.ts` writes the whole file to `<target>.<uuid>.tmp` in the same directory, fsyncs it, renames it over the target, then fsyncs the directory (POSIX; Windows cannot open a directory for fsync, and NTFS journals the rename). The replaced file's permission bits are kept. A permission error, a full disk, a failed flush or a failed rename removes the temporary file and leaves the original byte-for-byte unchanged; on Windows a rename refused with `EPERM`/`EACCES`/`EBUSY` (antivirus or indexer locks) is retried five times over about a second before failing. A process killed mid-write can leave a `*.tmp` file beside the target; the original is intact and the leftover is never read. The containing folder is not created: a missing folder fails the save. CI runs these checks on Linux, macOS and Windows (`electron/atomicWrite.test.ts`); the real read-only-directory case runs where the user is not root and not on Windows, and the rest inject the error.
+
+**Save ordering (A06.04).** Writes to one file run one at a time in request order (`electron/writeQueue.ts`); different files do not wait for each other. Each save carries a ticket: a per-window `sequence` that only increases (it survives project replacement) and the editing `revision` of the serialized snapshot. The main process never writes a request whose sequence is not newer than one already requested for the same handle, and skips a queued request once a newer one arrives, answering `superseded` for it; otherwise it answers `saved` with the same sequence and revision after the atomic write completes. The renderer marks a revision saved only when the answer is `saved` for exactly the request it sent, so edits made during a save stay dirty and a superseded save never marks anything saved.
+
+**External changes (A06.05).** When the app opens or writes a project file it records a fingerprint (`electron/fileFingerprint.ts`): device and inode (which file) plus size and SHA-256 (which bytes), read through one file handle. Modification times are not used. Inside the write queue, before replacing the file, it fingerprints the file on disk again: a missing file is `deleted`, another device/inode is `replaced` (even with identical bytes), other bytes are `modified`. Any of these answers `conflict` and writes nothing; a successful write records the new fingerprint, taken from the temporary file before the rename, so the app's own saves never look external. A save from another window of the app is external to this one. A file system without inode numbers falls back to comparing bytes. Not covered: a change made in the instant between the check and the rename. The renderer forgets the file handle after a conflict, so the next Save asks where to save; protected overwrite and the Reload/Overwrite/Save Copy choices are A06.06 and A07.05.
+
+Only registered channels exist, and a test keeps the preload's channel list equal to the registered set. Dialogs open on the calling window, with titles, filters and properties chosen by the main process, not the renderer. Every new privileged operation, including history and recovery storage, must be added through `registerOperation`.
 
 ## Build and development
 
@@ -53,6 +73,6 @@ Default Vite mode enables Electron main/preload and renderer plugins. `--mode br
 | `sharedElementRegistry` | Engine/tests exist; shared editing flow is not connected |
 | `SharedElementContextMenu` | Not used by the current canvas |
 | `VersionManager.diff` | Not exposed by History UI |
-| Recent-project IPC | Records paths; no recent-project picker UI |
+| Recent-project IPC | Main process records dialog-approved paths; no recent-project picker UI |
 
 These modules are retained for review and future design. Unused older parsers/tokenizers and duplicate grammars were removed; Git history retains them.
