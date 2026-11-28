@@ -1,9 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { parseDSL, resetParser } from './peggyParser';
-
-beforeEach(() => {
-  resetParser();
-});
+import { describe, it, expect } from 'vitest';
+import { parseDSL } from './peggyParser';
 
 it('accepts comments before the header and inside class declarations', () => {
   const result = parseDSL('\n// design notes\n@class-diagram "Comments"\nclass Order {\n  // identifier\n  - id: string // internal\n}\n');

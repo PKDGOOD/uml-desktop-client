@@ -1,7 +1,7 @@
 {
   "name": "uml-desktop-client",
   "version": "0.1.0",
-  "description": "Local UML editor with a text DSL and interactive canvas \u2014 early alpha",
+  "description": "Local UML editor with a text DSL and interactive canvas — early alpha",
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {
@@ -21,7 +21,8 @@
     "preview": "vite preview",
     "repo:check": "node scripts/check-repo.mjs",
     "notices": "node scripts/generate-notices.mjs",
-    "notices:check": "node scripts/generate-notices.mjs --check"
+    "notices:check": "node scripts/generate-notices.mjs --check",
+    "parser:check": "node scripts/check-parser-build.mjs"
   },
   "keywords": [
     "uml",
@@ -34,7 +35,6 @@
     "@monaco-editor/react": "^4.7.0",
     "konva": "^10.2.3",
     "monaco-editor": "^0.55.1",
-    "peggy": "^5.1.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "react-konva": "^19.2.3",
@@ -48,6 +48,7 @@
     "electron-builder": "^26.8.1",
     "esbuild": "^0.28.0",
     "fast-check": "^4.6.0",
+    "peggy": "^5.1.0",
     "typescript": "^6.0.2",
     "vite": "^8.0.8",
     "vite-plugin-electron": "^0.29.1",

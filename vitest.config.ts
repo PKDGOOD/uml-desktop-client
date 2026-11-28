@@ -1,7 +1,9 @@
 import { defineConfig } from 'vitest/config';
 import path from 'path';
+import { peggyGrammar } from './build/peggyGrammar';
 
 export default defineConfig({
+  plugins: [peggyGrammar(__dirname)],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
