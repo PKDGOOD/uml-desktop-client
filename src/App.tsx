@@ -425,6 +425,7 @@ const App: React.FC = () => {
   }, [refreshWorkspace]);
 
   const handleCanvasChange = useCallback((change: CanvasChange): boolean => applyCanvasChange(change) === null, [applyCanvasChange]);
+  const handleToolCancel = useCallback(() => setActiveTool(null), []);
   const handleCanvasNotice = useCallback((text: string) => setFileNotice({ text, error: true }), []);
 
   const handleUndo = useCallback(() => {
@@ -691,6 +692,7 @@ const App: React.FC = () => {
                   height={canvasSize.height}
                   readOnly={dslErrors.length > 0 || !activeDiagram}
                   activeTool={activeTool}
+                  onToolCancel={handleToolCancel}
                   onCanvasChange={handleCanvasChange}
                   onNotice={handleCanvasNotice}
                   onElementDoubleClick={(id) => { handleSelectionChange([id]); setPropertiesOpen(true); }}

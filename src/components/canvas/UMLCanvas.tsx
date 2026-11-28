@@ -8,7 +8,8 @@ import { useDiagramStore } from '../../store/diagramStore';
 import { useCanvasControls } from './useCanvasControls';
 import { ElementRenderer } from './ElementRenderer';
 import { ConnectorRenderer } from './ConnectorRenderer';
-import { createCanvasConnector, createCanvasElement } from '../../engine/elementFactory';
+import { createCanvasElement } from '../../engine/elementFactory';
+import { connectorToolClick, toolProblem } from '../../engine/toolRules';
 import { ClipboardManager, collectClipboardContent, cutToClipboard } from '../../engine/clipboardManager';
 import { deletionPrompt, withoutSelectedOwners } from '../../engine/containment';
 import { messageRows } from '../../parser/dsl/messageOrder';
@@ -32,6 +33,8 @@ export interface UMLCanvasProps {
   restoreSelection?: { ids: string[]; connectorIds?: string[]; token: number };
   /** Active element placement tool */
   activeTool?: CanvasTool | null;
+  /** Escape with no connection in progress puts the active tool down (A05.12). */
+  onToolCancel?: () => void;
   readOnly?: boolean;
 }
 
@@ -45,6 +48,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   onSelectionChange,
   restoreSelection,
   activeTool = null,
+  onToolCancel,
   readOnly = false,
 }) => {
   const diagram = useDiagramStore((s) => s.diagram);
@@ -112,25 +116,22 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   const handleElementSelect = useCallback(
     (elementId: string, shiftKey: boolean) => {
       if (activeTool?.kind === 'connector' && diagram) {
-        if (!connectorSourceId) {
-          setConnectorSourceId(elementId);
-          setSelectedElementIds(new Set([elementId]));
+        // Source, then target: only a pair the rules accept creates exactly one connection (A05.12).
+        const step = connectorToolClick(diagram, activeTool, connectorSourceId, elementId);
+        if (step.kind === 'source') {
+          setConnectorSourceId(step.sourceId);
+          setSelectedElementIds(new Set([step.sourceId]));
           setSelectedConnectorIds(new Set());
-          return;
+        } else if (step.kind === 'refuse') {
+          setConnectorSourceId(step.sourceId);
+          onNotice?.(step.message);
+        } else {
+          setConnectorSourceId(null);
+          if (onCanvasChange?.({ type: 'connector-add', connector: step.connector }) !== false) {
+            setSelectedElementIds(new Set());
+            setSelectedConnectorIds(new Set([step.connector.id]));
+          }
         }
-
-        const connector = createCanvasConnector(
-          diagram.type,
-          activeTool.type,
-          connectorSourceId,
-          elementId,
-        );
-        if (connector) {
-          onCanvasChange?.({ type: 'connector-add', connector });
-          setSelectedElementIds(new Set());
-          setSelectedConnectorIds(new Set([connector.id]));
-        }
-        setConnectorSourceId(null);
         return;
       }
 
@@ -145,7 +146,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
         return next;
       });
     },
-    [activeTool, connectorSourceId, diagram, onCanvasChange],
+    [activeTool, connectorSourceId, diagram, onCanvasChange, onNotice],
   );
 
   const handleConnectorSelect = useCallback(
@@ -238,7 +239,15 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (readOnly || isTypingTarget(event.target)) return;
+      if (isTypingTarget(event.target)) return;
+      if (event.key === 'Escape' && activeTool) {
+        // First Escape drops a connection in progress, the next one puts the tool down.
+        event.preventDefault();
+        if (connectorSourceId) setConnectorSourceId(null);
+        else onToolCancel?.();
+        return;
+      }
+      if (readOnly) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey) {
         const key = event.key.toLowerCase();
         if ((key === 'c' || key === 'x') && selectedElementIds.size) {
@@ -260,7 +269,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [deleteItems, readOnly, selectedConnectorIds, selectedElementIds, copySelection, pasteSelection, copiedType, diagram?.type]);
+  }, [deleteItems, readOnly, selectedConnectorIds, selectedElementIds, copySelection, pasteSelection, activeTool, connectorSourceId, onToolCancel]);
 
   // --- Drag selection box ---
 
@@ -277,14 +286,23 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       const x = (pos.x - viewport.x) / viewport.zoom;
       const y = (pos.y - viewport.y) / viewport.zoom;
 
-      if (activeTool?.kind === 'element' && diagram) {
-        const element = createCanvasElement(diagram.type, activeTool.type, { x, y }, elements);
-        if (element) {
-          onCanvasChange?.({ type: 'element-add', element });
-          setSelectedElementIds(new Set([element.id]));
-          setSelectedConnectorIds(new Set());
+      if (activeTool && diagram) {
+        const problem = toolProblem(diagram.type, activeTool);
+        if (problem) {
+          onNotice?.(problem);
           return;
         }
+        if (activeTool.kind === 'element') {
+          const element = createCanvasElement(diagram.type, activeTool.type, { x: Math.round(x), y: Math.round(y) }, elements);
+          if (element && onCanvasChange?.({ type: 'element-add', element }) !== false) {
+            setSelectedElementIds(new Set([element.id]));
+            setSelectedConnectorIds(new Set());
+          }
+          return;
+        }
+        // An empty spot is no target: a connection in progress is dropped, nothing is created.
+        setConnectorSourceId(null);
+        return;
       }
 
       if (!e.evt.shiftKey) {
@@ -294,7 +312,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       isSelecting.current = true;
       setSelectionRect({ start: { x, y }, end: { x, y } });
     },
-    [activeTool, clearSelection, diagram, elements, onCanvasChange, readOnly, viewport],
+    [activeTool, clearSelection, diagram, elements, onCanvasChange, onNotice, readOnly, viewport],
   );
 
   const handleStageMouseMove = useCallback(
@@ -572,7 +590,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
 
       {activeTool?.kind === 'connector' && (
         <div className="canvas-hint">
-          {connectorSourceId ? 'Choose the target element to finish the connector.' : 'Choose a source element to start the connector.'}
+          {connectorSourceId ? 'Choose the target element to finish the connector, or press Escape to start over.' : 'Choose a source element to start the connector. Escape puts the tool down.'}
         </div>
       )}
 
