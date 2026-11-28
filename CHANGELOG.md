@@ -34,6 +34,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Deleting a container removes what it owns and every connection to it in one undo step, after a confirmation that lists what goes; undo restores all of it. Deleted containers no longer leave children pointing at a missing parent.
 - Copy, cut and paste carry a container's contents and the connections among the copied shapes with fresh identities; a paste is one undo step, a paste into another diagram kind is refused with a notice, and a canceled or refused cut keeps the originals and the previous clipboard.
 - The toolbar offers only the shapes and connections the diagram kind accepts; a connection to an invalid target creates nothing and explains why, and Escape drops a connection in progress, then the tool.
+- Zoom has −, 100% and + controls; zoom stays within 25%–400% without drift, panning stays finite, Fit All also includes connector bends and fits a single element, and none of these changes the document or its undo history.
 - Selecting a connector shows its direction, endpoints and label in the right panel; edits are applied as one undoable change, and an incompatible endpoint is refused while the original connection stays.
 - Methods with several parameters can be read from DSL text (a type no longer swallows the next parameter), and the property form edits visibility, parameters and member order.
 - Unapplied property edits are no longer lost silently: changing selection, switching tabs, saving, exporting or undoing asks whether to apply, discard or keep editing.

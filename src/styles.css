@@ -755,6 +755,33 @@ button {
   box-shadow: var(--shadow-soft);
 }
 
+.zoom-badge {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+}
+
+.zoom-button {
+  min-width: 24px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.zoom-button:hover:not(:disabled) {
+  background: var(--border);
+}
+
+.zoom-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .form-actions {
   display: flex;
   flex-wrap: wrap;

@@ -10,6 +10,7 @@ import { ElementRenderer } from './ElementRenderer';
 import { ConnectorRenderer } from './ConnectorRenderer';
 import { createCanvasElement } from '../../engine/elementFactory';
 import { connectorToolClick, toolProblem } from '../../engine/toolRules';
+import { MAX_ZOOM, MIN_ZOOM } from '../../engine/viewport';
 import { ClipboardManager, collectClipboardContent, cutToClipboard } from '../../engine/clipboardManager';
 import { deletionPrompt, withoutSelectedOwners } from '../../engine/containment';
 import { messageRows } from '../../parser/dsl/messageOrder';
@@ -52,7 +53,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   readOnly = false,
 }) => {
   const diagram = useDiagramStore((s) => s.diagram);
-  const { viewport, stageRef, handleWheel, setViewport, fitAll, handleDragEnd } =
+  const { viewport, stageRef, handleWheel, setViewport, zoomBy, resetZoom, fitAll, handleDragEnd } =
     useCanvasControls(diagram?.viewport);
 
   const [selectedElementIds, setSelectedElementIds] = useState<Set<string>>(new Set());
@@ -406,8 +407,8 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   // --- Fit all ---
 
   const handleFitAll = useCallback(() => {
-    fitAll(elements, width, height);
-  }, [fitAll, elements, width, height]);
+    fitAll(elements, connectors, width, height);
+  }, [fitAll, elements, connectors, width, height]);
 
   // --- Alignment helpers ---
 
@@ -608,9 +609,11 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
         </button>
       </div>
 
-      {/* Zoom indicator */}
+      {/* Zoom: view only, never an edit (A05.13) */}
       <div className="zoom-badge">
-        {Math.round(viewport.zoom * 100)}%
+        <button className="zoom-button" onClick={() => zoomBy(-1, width, height)} disabled={viewport.zoom <= MIN_ZOOM} title="Zoom out" aria-label="Zoom out">−</button>
+        <button className="zoom-button" onClick={() => resetZoom(width, height)} title="Reset zoom to 100%">{Math.round(viewport.zoom * 100)}%</button>
+        <button className="zoom-button" onClick={() => zoomBy(1, width, height)} disabled={viewport.zoom >= MAX_ZOOM} title="Zoom in" aria-label="Zoom in">+</button>
       </div>
     </div>
   );
