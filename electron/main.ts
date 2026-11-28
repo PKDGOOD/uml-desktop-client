@@ -1,7 +1,9 @@
 import { app, BrowserWindow, dialog } from 'electron';
 import path from 'path';
-import { registerFileIOHandlers } from './fileIO';
-import { registerRecentProjectsHandlers } from './recentProjects';
+import { nativeDocumentDialogs, registerFileIOHandlers } from './fileIO';
+import { registerRecentProjectsHandlers, rememberRecentProject } from './recentProjects';
+import { DocumentService } from './documentService';
+import { DocumentHandles } from './documentHandles';
 import { appUrlMatcher, type CallerPolicy } from './ipcPolicy';
 
 let mainWindow: BrowserWindow | null = null;
@@ -15,6 +17,8 @@ const callerPolicy: CallerPolicy = {
     indexFile: path.join(__dirname, '../dist/index.html'),
   }),
 };
+// A06.02: project files are reached only through dialog-approved handles.
+const documents = new DocumentService(nativeDocumentDialogs, new DocumentHandles(), rememberRecentProject);
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -29,7 +33,14 @@ function createWindow() {
 
   const contentsId = mainWindow.webContents.id;
   appWindows.add(contentsId);
-  mainWindow.webContents.once('destroyed', () => appWindows.delete(contentsId));
+  mainWindow.webContents.once('destroyed', () => {
+    appWindows.delete(contentsId);
+    documents.forget(contentsId);
+  });
+  // A reload or navigation starts a renderer that never received the old handles.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) documents.forget(contentsId);
+  });
 
   mainWindow.webContents.on('will-prevent-unload', (event) => {
     if (!mainWindow) return;
@@ -54,7 +65,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  registerFileIOHandlers(callerPolicy);
+  registerFileIOHandlers(callerPolicy, documents);
   registerRecentProjectsHandlers(callerPolicy);
   createWindow();
 });

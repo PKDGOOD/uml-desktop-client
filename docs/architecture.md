@@ -51,6 +51,8 @@ The renderer is treated as untrusted input. Data flow: renderer → `window.elec
 2. **Arity.** Exactly the declared number of arguments; extra or missing arguments are refused.
 3. **Payload.** Each argument passes its declared check: type, UTF-8 byte ceiling (`electron/ipcLimits.ts`: 16 MiB project, which matches `PROJECT_LIMITS.fileBytes`, 64 MiB export, 1 KiB names, 4 KiB paths), allowed values and pattern.
 
+**Document handles (A06.02).** The renderer never sends a file path. `ipc:open-project` and `ipc:save-project-as` show the native dialog on the calling window; the path the user chose stays in the main process (`electron/documentService.ts`), and the renderer gets an opaque random handle plus the file name for display. `ipc:save-project` writes only to the path behind a handle. A handle belongs to the window it was issued to, and is dropped when the renderer releases it (another project replaced it, or an open was not accepted), when the window reloads or navigates, and when it closes. A fabricated, released, stale or other-window handle gets the same `unknown document` refusal. Recent projects are recorded by the main process from approved paths.
+
 Only registered channels exist, and a test keeps the preload's channel list equal to the registered set. Dialogs open on the calling window, with titles, filters and properties chosen by the main process, not the renderer. Every new privileged operation, including history and recovery storage, must be added through `registerOperation`.
 
 ## Build and development
@@ -65,6 +67,6 @@ Default Vite mode enables Electron main/preload and renderer plugins. `--mode br
 | `sharedElementRegistry` | Engine/tests exist; shared editing flow is not connected |
 | `SharedElementContextMenu` | Not used by the current canvas |
 | `VersionManager.diff` | Not exposed by History UI |
-| Recent-project IPC | Records paths; no recent-project picker UI |
+| Recent-project IPC | Main process records dialog-approved paths; no recent-project picker UI |
 
 These modules are retained for review and future design. Unused older parsers/tokenizers and duplicate grammars were removed; Git history retains them.

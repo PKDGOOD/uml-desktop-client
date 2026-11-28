@@ -1,7 +1,7 @@
 import { ipcMain, dialog, BrowserWindow, webContents } from 'electron';
-import fs from 'fs/promises';
-import path from 'path';
 import { atomicWrite } from './atomicWrite';
+import { HANDLE_PATTERN } from './documentHandles';
+import type { DocumentDialogs, DocumentService } from './documentService';
 import { registerOperation, text, oneOf, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
 import { IPC_LIMITS } from './ipcLimits';
 
@@ -9,21 +9,49 @@ import { IPC_LIMITS } from './ipcLimits';
  * Project and export file operations for the renderer. Every channel is
  * registered through `registerOperation`, which checks the caller and the
  * payload before anything touches a dialog or the file system (A06.01).
+ * Project files are named by dialog-approved handles, never by renderer
+ * paths (A06.02).
  */
 
-const projectPath = text({ maxBytes: IPC_LIMITS.pathBytes, minLength: 1, pattern: /^[^\0]*\.uml\.json$/i });
+const projectData = text({ maxBytes: IPC_LIMITS.projectBytes });
+const documentHandle = text({ maxBytes: 36, pattern: HANDLE_PATTERN });
 
 function windowOf(webContentsId: number): BrowserWindow | null {
   const sender = webContents.fromId(webContentsId);
   return sender ? BrowserWindow.fromWebContents(sender) : null;
 }
 
-function requireAbsolute(filePath: string): string {
-  if (!path.isAbsolute(filePath)) throw new Error('Refused: path must be absolute');
-  return filePath;
-}
+const safeFileName = (name: string) => name.replace(/[\\/:*?"<>|\0]/g, '_');
 
-export function registerFileIOHandlers(policy: CallerPolicy, ipc: IpcRegistrar = ipcMain as unknown as IpcRegistrar): void {
+/** Native dialogs for project documents, opened on the calling window. */
+export const nativeDocumentDialogs: DocumentDialogs = {
+  async chooseOpen(owner) {
+    const win = windowOf(owner);
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: 'Open Project',
+      filters: [{ name: 'UML Project', extensions: ['uml.json'] }],
+      properties: ['openFile'],
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  },
+  async chooseSave(owner, suggestedName) {
+    const win = windowOf(owner);
+    if (!win) return null;
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Save Project',
+      defaultPath: `${safeFileName(suggestedName)}.uml.json`,
+      filters: [{ name: 'UML Project', extensions: ['uml.json'] }],
+    });
+    return result.canceled || !result.filePath ? null : result.filePath;
+  },
+};
+
+export function registerFileIOHandlers(
+  policy: CallerPolicy,
+  documents: DocumentService,
+  ipc: IpcRegistrar = ipcMain as unknown as IpcRegistrar,
+): void {
   registerOperation(ipc, policy, {
     channel: 'ipc:save-export',
     args: [
@@ -37,7 +65,7 @@ export function registerFileIOHandlers(policy: CallerPolicy, ipc: IpcRegistrar =
       const win = windowOf(caller.webContentsId);
       if (!win) return false;
       const result = await dialog.showSaveDialog(win, {
-        title: 'Export diagram', defaultPath: `${name.replace(/[\\/:*?"<>|]/g, '_')}.${format}`,
+        title: 'Export diagram', defaultPath: `${safeFileName(name)}.${format}`,
         filters: [{ name: format.toUpperCase(), extensions: [format] }],
       });
       if (result.canceled || !result.filePath) return false;
@@ -47,28 +75,10 @@ export function registerFileIOHandlers(policy: CallerPolicy, ipc: IpcRegistrar =
   });
 
   registerOperation(ipc, policy, {
-    channel: 'ipc:save-project',
-    args: [projectPath, text({ maxBytes: IPC_LIMITS.projectBytes })],
-    names: ['path', 'data'],
-    async run(_caller, filePath: string, data: string) {
+    channel: 'ipc:open-project', args: [], names: [],
+    async run(caller) {
       try {
-        await atomicWrite(requireAbsolute(filePath), data);
-      } catch (err) {
-        throw new Error(`Failed to save project: ${(err as Error).message}`);
-      }
-    },
-  });
-
-  registerOperation(ipc, policy, {
-    channel: 'ipc:load-project',
-    args: [projectPath],
-    names: ['path'],
-    async run(_caller, filePath: string) {
-      try {
-        const file = requireAbsolute(filePath);
-        const { size } = await fs.stat(file);
-        if (size > IPC_LIMITS.projectBytes) throw new Error('File is larger than 16 MiB');
-        return await fs.readFile(file, 'utf-8');
+        return await documents.open(caller.webContentsId);
       } catch (err) {
         throw new Error(`Failed to load project: ${(err as Error).message}`);
       }
@@ -76,34 +86,37 @@ export function registerFileIOHandlers(policy: CallerPolicy, ipc: IpcRegistrar =
   });
 
   registerOperation(ipc, policy, {
-    channel: 'ipc:show-save-dialog',
-    args: [text({ maxBytes: IPC_LIMITS.nameBytes })],
-    names: ['suggested name'],
-    async run(caller, suggestedName: string) {
-      const win = windowOf(caller.webContentsId);
-      if (!win) return null;
-      const result = await dialog.showSaveDialog(win, {
-        title: 'Save Project',
-        defaultPath: `${suggestedName.replace(/[\\/:*?"<>|]/g, '_')}.uml.json`,
-        filters: [{ name: 'UML Project', extensions: ['uml.json'] }],
-      });
-      return result.canceled || !result.filePath ? null : result.filePath;
+    channel: 'ipc:save-project-as',
+    args: [text({ maxBytes: IPC_LIMITS.nameBytes }), projectData],
+    names: ['suggested name', 'data'],
+    async run(caller, suggestedName: string, data: string) {
+      try {
+        return await documents.saveAs(caller.webContentsId, suggestedName, data);
+      } catch (err) {
+        throw new Error(`Failed to save project: ${(err as Error).message}`);
+      }
     },
   });
 
   registerOperation(ipc, policy, {
-    channel: 'ipc:show-open-dialog',
-    args: [],
-    names: [],
-    async run(caller) {
-      const win = windowOf(caller.webContentsId);
-      if (!win) return null;
-      const result = await dialog.showOpenDialog(win, {
-        title: 'Open Project',
-        filters: [{ name: 'UML Project', extensions: ['uml.json'] }],
-        properties: ['openFile'],
-      });
-      return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+    channel: 'ipc:save-project',
+    args: [documentHandle, projectData],
+    names: ['document', 'data'],
+    async run(caller, handle: string, data: string) {
+      try {
+        await documents.save(caller.webContentsId, handle, data);
+      } catch (err) {
+        throw new Error(`Failed to save project: ${(err as Error).message}`);
+      }
+    },
+  });
+
+  registerOperation(ipc, policy, {
+    channel: 'ipc:release-document',
+    args: [documentHandle],
+    names: ['document'],
+    run(caller, handle: string) {
+      documents.release(caller.webContentsId, handle);
     },
   });
 }

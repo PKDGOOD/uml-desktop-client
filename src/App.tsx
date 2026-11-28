@@ -43,14 +43,24 @@ import type {
 // Electron API type (exposed via preload)
 // =============================================================================
 
+/** A project file the main process approved through a native dialog (A06.02). */
+interface DocumentRef {
+  handle: string;
+  name: string;
+}
+
 interface ElectronAPI {
-  saveProject(filePath: string, data: string): Promise<void>;
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean>;
-  loadProject(filePath: string): Promise<string>;
-  showSaveDialog(suggestedName: string): Promise<string | null>;
-  showOpenDialog(): Promise<string | null>;
+  openProject(): Promise<(DocumentRef & { content: string }) | null>;
+  saveProjectAs(suggestedName: string, data: string): Promise<DocumentRef | null>;
+  saveProject(handle: string, data: string): Promise<void>;
+  releaseDocument(handle: string): Promise<void>;
   getRecentProjects(): Promise<string[]>;
-  addRecentProject(path: string): Promise<void>;
+}
+
+/** Tell the main process a handle is no longer used; failures do not matter. */
+function releaseDocument(document: DocumentRef | null): void {
+  if (document) window.electronAPI?.releaseDocument(document.handle).catch(() => {});
 }
 
 declare global {
@@ -67,7 +77,8 @@ const App: React.FC = () => {
   const projectStore = useProjectStore();
   const diagramStore = useDiagramStore();
 
-  const [projectFilePath, setProjectFilePath] = useState<string | null>(null);
+  const [projectDocument, setProjectDocument] = useState<DocumentRef | null>(null);
+  const projectDocumentRef = useRef<DocumentRef | null>(null);
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
   const [selectedElement, setSelectedElement] = useState<DiagramElement | null>(null);
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
@@ -137,7 +148,7 @@ const App: React.FC = () => {
    * Swap in another project only after it passes every Open rule (A03.08). On
    * failure the current project, tree and tabs stay exactly as they were.
    */
-  const replaceProject = useCallback((candidate: ProjectData, filePath: string | null, projectId?: string): string | null => {
+  const replaceProject = useCallback((candidate: ProjectData, document: DocumentRef | null, projectId?: string): string | null => {
     const checked = checkProjectData(candidate);
     if (!checked.success) {
       const shown = checked.errors.slice(0, 3).map((error) => error.message).join('; ');
@@ -152,7 +163,9 @@ const App: React.FC = () => {
     store.reset();
     const firstId = Object.keys(project.diagrams)[0];
     if (firstId) store.openDiagram(firstId);
-    setProjectFilePath(filePath);
+    if (projectDocumentRef.current?.handle !== document?.handle) releaseDocument(projectDocumentRef.current);
+    projectDocumentRef.current = document;
+    setProjectDocument(document);
     setSelectedElement(null);
     setSelectedConnectorId(null);
     setActiveTool(null);
@@ -248,14 +261,6 @@ const App: React.FC = () => {
     } finally { fileBusyRef.current = false; setFileBusy(false); }
   }, [resolvePendingForm]);
 
-  const rememberProject = async (filePath: string) => {
-    try {
-      await window.electronAPI?.addRecentProject(filePath);
-    } catch {
-      // A recent-file list failure must not turn a successful save/open into a failure.
-    }
-  };
-
   const handleSaveProject = useCallback(async () => {
     const workspace = workspaceRef.current;
     if (!workspace || fileBusyRef.current) return;
@@ -264,20 +269,28 @@ const App: React.FC = () => {
     setFileBusy(true);
     setFileNotice({ text: 'Saving project…' });
     try {
-      let savePath = projectFilePath;
       const api = window.electronAPI;
-      if (api && !savePath) {
-        savePath = await api.showSaveDialog(workspace.project.metadata.name);
-        if (!savePath) {
-          setFileNotice(null);
-          return;
-        }
-      }
       const snapshot = workspace.documentSnapshot();
       const serialized = writeProjectFile(snapshot.document, { app: 'UML Studio', version: appVersion });
-      if (api && savePath) {
-        await api.saveProject(savePath, serialized);
-        setProjectFilePath(savePath);
+      if (api) {
+        const current = projectDocumentRef.current;
+        if (current) {
+          await api.saveProject(current.handle, serialized);
+        } else {
+          const saved = await api.saveProjectAs(workspace.project.metadata.name, serialized);
+          if (!saved) {
+            setFileNotice(null);
+            return;
+          }
+          // The project may have been replaced while the dialog was open.
+          if (workspaceRef.current !== workspace) {
+            releaseDocument(saved);
+            setFileNotice(null);
+            return;
+          }
+          projectDocumentRef.current = saved;
+          setProjectDocument(saved);
+        }
       } else {
         downloadProject(serialized, snapshot.document.project.name);
         // A browser request has no persistence acknowledgement. Keep the saved
@@ -291,14 +304,13 @@ const App: React.FC = () => {
       setFileNotice({ text: workspace.dirty
         ? 'Saved. Newer edits are still unsaved.'
         : 'Project saved.' });
-      if (api && savePath) await rememberProject(savePath);
     } catch (error) {
       setFileNotice({ text: `Could not save project: ${(error as Error).message}`, error: true });
     } finally {
       fileBusyRef.current = false;
       setFileBusy(false);
     }
-  }, [projectFilePath]);
+  }, []);
 
   // A03.09: the open waits here while the user chooses between stored text and diagram.
   const [conflictReview, setConflictReview] = useState<{
@@ -311,7 +323,7 @@ const App: React.FC = () => {
     })
   ), []);
 
-  const loadProjectContent = useCallback(async (content: string, path: string | null): Promise<boolean> => {
+  const loadProjectContent = useCallback(async (content: string, document: DocumentRef | null): Promise<boolean> => {
     const result = readProjectFile(content, { createId: () => crypto.randomUUID() });
     if (!result.success) {
       setFileNotice({ text: `Could not open project: ${result.errors.map((error) => error.message).join('; ')}`, error: true });
@@ -330,7 +342,7 @@ const App: React.FC = () => {
       }
       project = resolveTextModelConflicts(project, conflicts, choices);
     }
-    const problem = replaceProject(project, path, projectId);
+    const problem = replaceProject(project, document, projectId);
     if (problem) {
       setFileNotice({ text: `Could not open project: ${problem}`, error: true });
       return false;
@@ -359,8 +371,10 @@ const App: React.FC = () => {
     fileBusyRef.current = true;
     setFileBusy(true);
     try {
-      const path = await api.showOpenDialog();
-      if (path && await loadProjectContent(await api.loadProject(path), path)) await rememberProject(path);
+      const opened = await api.openProject();
+      if (opened && !(await loadProjectContent(opened.content, { handle: opened.handle, name: opened.name }))) {
+        releaseDocument(opened);
+      }
     } catch (error) {
       setFileNotice({ text: `Could not open project: ${(error as Error).message}`, error: true });
     } finally {
@@ -555,7 +569,7 @@ const App: React.FC = () => {
         getSnapshot={() => workspaceRef.current!.snapshot().project}
         onClose={() => setHistoryOpen(false)}
         onRestore={(project) => {
-          const problem = replaceProject(project, projectFilePath, workspaceRef.current?.projectId);
+          const problem = replaceProject(project, projectDocumentRef.current, workspaceRef.current?.projectId);
           // The dialog stays open and shows why; the current project is untouched.
           if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
           workspaceRef.current?.markUnsaved();
@@ -594,7 +608,7 @@ const App: React.FC = () => {
         <button onClick={() => handleExport('svg')} disabled={fileBusy || !activeDiagram?.elements.length || dslErrors.length > 0} className="menu-button">Export SVG</button>
         <button onClick={() => handleExport('png')} disabled={fileBusy || !activeDiagram?.elements.length || dslErrors.length > 0} className="menu-button">Export PNG</button>
         <div className="app-spacer" />
-        <div className="project-chip" title={projectFilePath ?? undefined}>
+        <div className="project-chip" title={projectDocument?.name}>
           <span>{projectStore.metadata?.name ?? 'No Project'}</span>
           {projectStore.dirty && <span className="dirty-dot" title="Unsaved changes" />}
         </div>
