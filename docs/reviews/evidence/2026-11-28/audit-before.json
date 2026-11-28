@@ -1,0 +1,655 @@
+{
+  "tool": "npm 11.19.1 audit (includes dev dependencies)",
+  "node": "v24.22.3",
+  "totals": {
+    "info": 0,
+    "low": 1,
+    "moderate": 11,
+    "high": 19,
+    "critical": 1,
+    "total": 32
+  },
+  "packages": [
+    {
+      "name": "@electron/rebuild",
+      "severity": "moderate",
+      "direct": false,
+      "range": "4.0.1 - 4.0.3",
+      "installed": [
+        "4.0.3"
+      ],
+      "advisories": [],
+      "via": [
+        "node-gyp"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "@electron/universal",
+      "severity": "moderate",
+      "direct": false,
+      "range": "1.5.0 || 2.0.0 - 3.0.3",
+      "installed": [
+        "2.0.3"
+      ],
+      "advisories": [],
+      "via": [
+        "minimatch"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "@vitest/mocker",
+      "severity": "moderate",
+      "direct": false,
+      "range": "<=4.1.11",
+      "installed": [
+        "4.1.3"
+      ],
+      "advisories": [
+        "GHSA-82fw-gwwq-j7x9",
+        "GHSA-qxg6-89mg-rqv8"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "vitest"
+      ]
+    },
+    {
+      "name": "@xmldom/xmldom",
+      "severity": "high",
+      "direct": false,
+      "range": "<=0.8.14",
+      "installed": [
+        "0.8.12"
+      ],
+      "advisories": [
+        "GHSA-2v35-w6hq-6mfw",
+        "GHSA-f6ww-3ggp-fr8h",
+        "GHSA-x6wf-f3px-wcqx",
+        "GHSA-j759-j44w-7fr8",
+        "GHSA-6gmq-8vp8-gcm6",
+        "GHSA-w2rr-34g9-rvrj",
+        "GHSA-4w3w-2rp5-g8jm",
+        "GHSA-c7q8-3ch8-vqpv",
+        "GHSA-27p8-2357-5qqv",
+        "GHSA-6h8r-xr42-gp59",
+        "GHSA-8344-3jmq-59r6",
+        "GHSA-x4fp-j954-r2f4",
+        "GHSA-965w-775f-mr7g",
+        "GHSA-93r5-fhx6-vmg9"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "app-builder-lib",
+      "severity": "high",
+      "direct": false,
+      "range": "*",
+      "installed": [
+        "26.8.1"
+      ],
+      "advisories": [
+        "GHSA-7g7r-gx96-252g"
+      ],
+      "via": [
+        "@electron/universal",
+        "builder-util",
+        "builder-util-runtime",
+        "dmg-builder",
+        "electron-builder-squirrel-windows",
+        "electron-publish",
+        "minimatch"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "brace-expansion",
+      "severity": "high",
+      "direct": false,
+      "range": "<=1.1.20 || 2.0.0 - 2.1.6 || 3.0.0 - 5.0.11",
+      "installed": [
+        "1.1.13",
+        "2.0.3",
+        "5.0.5"
+      ],
+      "advisories": [
+        "GHSA-jxxr-4gwj-5jf2",
+        "GHSA-3jxr-9vmj-r5cp",
+        "GHSA-3jxr-9vmj-r5cp",
+        "GHSA-3jxr-9vmj-r5cp",
+        "GHSA-mh99-v99m-4gvg",
+        "GHSA-mh99-v99m-4gvg",
+        "GHSA-mh99-v99m-4gvg",
+        "GHSA-rgw5-rvv9-x895",
+        "GHSA-rgw5-rvv9-x895",
+        "GHSA-rgw5-rvv9-x895",
+        "GHSA-q2hr-2g5m-vwhr",
+        "GHSA-q2hr-2g5m-vwhr",
+        "GHSA-q2hr-2g5m-vwhr",
+        "GHSA-qhr7-859c-m2p7",
+        "GHSA-qhr7-859c-m2p7",
+        "GHSA-qhr7-859c-m2p7",
+        "GHSA-6j4f-fj2g-mc7p",
+        "GHSA-6j4f-fj2g-mc7p",
+        "GHSA-6j4f-fj2g-mc7p"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "builder-util",
+      "severity": "high",
+      "direct": false,
+      "range": "2.0.0 - 25.0.6 || 25.1.2 - 26.14.0",
+      "installed": [
+        "26.8.1"
+      ],
+      "advisories": [],
+      "via": [
+        "builder-util-runtime"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "builder-util-runtime",
+      "severity": "high",
+      "direct": false,
+      "range": "<9.7.0",
+      "installed": [
+        "9.5.1"
+      ],
+      "advisories": [
+        "GHSA-p2f4-r6v6-j797"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "cacache",
+      "severity": "moderate",
+      "direct": false,
+      "range": "17.0.5 - 21.0.1",
+      "installed": [
+        "19.0.1"
+      ],
+      "advisories": [],
+      "via": [
+        "glob"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "dmg-builder",
+      "severity": "high",
+      "direct": false,
+      "range": "2.0.0 - 26.14.0",
+      "installed": [
+        "26.8.1"
+      ],
+      "advisories": [],
+      "via": [
+        "app-builder-lib",
+        "builder-util"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "dompurify",
+      "severity": "moderate",
+      "direct": false,
+      "range": "<=3.4.16",
+      "installed": [
+        "3.2.7"
+      ],
+      "advisories": [
+        "GHSA-v2wj-7wpq-c8vv",
+        "GHSA-h7mw-gpvr-xq4m",
+        "GHSA-crv5-9vww-q3g8",
+        "GHSA-v9jr-rg53-9pgp",
+        "GHSA-hpcv-96wg-7vj8",
+        "GHSA-r47g-fvhr-h676",
+        "GHSA-rp9w-3fw7-7cwq",
+        "GHSA-cmwh-pvxp-8882",
+        "GHSA-vxr8-fq34-vvx9",
+        "GHSA-gvmj-g25r-r7wr",
+        "GHSA-x4vx-rjvf-j5p4",
+        "GHSA-76mc-f452-cxcm",
+        "GHSA-39q2-94rc-95cp",
+        "GHSA-cjmm-f4jc-qw8r",
+        "GHSA-cj63-jhhr-wcxv",
+        "GHSA-h8r8-wccr-v5f2",
+        "GHSA-55q2-fjhq-7xh7",
+        "GHSA-c2j3-45gr-mqc4",
+        "GHSA-6688-9rhm-gjv2",
+        "GHSA-c6gr-qvv4-5v3f",
+        "GHSA-mrv2-3pqr-j5jr"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "monaco-editor"
+      ]
+    },
+    {
+      "name": "electron",
+      "severity": "high",
+      "direct": true,
+      "range": "<=42.11.15 || 43.0.0-alpha.1 - 43.0.0-beta.8",
+      "installed": [
+        "41.2.0"
+      ],
+      "advisories": [
+        "GHSA-jm7p-cc5g-qwxx",
+        "GHSA-v3j7-r9gq-3gjw",
+        "GHSA-m55f-7gqj-fr98",
+        "GHSA-h7rp-cf8h-j98x",
+        "GHSA-x8rc-wpg4-grpf",
+        "GHSA-pfmc-3mgc-p6fp",
+        "GHSA-r4w5-6pfg-jxp5",
+        "GHSA-v64r-4m7r-3mvq",
+        "GHSA-v93f-fgjr-hjrj",
+        "GHSA-9f4c-93c8-jc8g",
+        "GHSA-p2rr-rvmm-c5fp",
+        "GHSA-f2r8-jv7c-xqmp",
+        "GHSA-ff2p-hmqr-hxm4",
+        "GHSA-hq2x-r82h-9wj4",
+        "GHSA-gr2m-v5gq-v685",
+        "GHSA-j84w-jfhq-vhvj",
+        "GHSA-vv43-5jgx-7qv8",
+        "GHSA-9qh4-3jw8-366w",
+        "GHSA-fw47-9c62-h3vw",
+        "GHSA-2p8c-gr87-2676",
+        "GHSA-x562-297c-g43g",
+        "GHSA-98mx-cjp9-gchm",
+        "GHSA-3qxv-5xgr-q7w9",
+        "GHSA-h3v5-h239-pg29",
+        "GHSA-997q-gvvc-jwmx",
+        "GHSA-jr5w-w6x2-84p9"
+      ],
+      "via": [
+        "extract-zip"
+      ],
+      "reachesThrough": [
+        "electron"
+      ]
+    },
+    {
+      "name": "electron-builder",
+      "severity": "high",
+      "direct": true,
+      "range": "19.25.0 || 19.28.0 - 26.14.0",
+      "installed": [
+        "26.8.1"
+      ],
+      "advisories": [],
+      "via": [
+        "app-builder-lib",
+        "builder-util",
+        "builder-util-runtime",
+        "dmg-builder"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "electron-builder-squirrel-windows",
+      "severity": "high",
+      "direct": false,
+      "range": "19.28.0 - 26.14.0",
+      "installed": [
+        "26.8.1"
+      ],
+      "advisories": [],
+      "via": [
+        "app-builder-lib",
+        "builder-util"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "electron-publish",
+      "severity": "high",
+      "direct": false,
+      "range": "19.28.0 - 25.0.6 || 25.1.2 - 26.14.0",
+      "installed": [
+        "26.8.1"
+      ],
+      "advisories": [],
+      "via": [
+        "builder-util",
+        "builder-util-runtime"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "esbuild",
+      "severity": "low",
+      "direct": true,
+      "range": "0.27.3 - 0.28.0",
+      "installed": [
+        "0.28.0"
+      ],
+      "advisories": [
+        "GHSA-g7r4-m6w7-qqqr"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "esbuild",
+        "vite"
+      ]
+    },
+    {
+      "name": "extract-zip",
+      "severity": "high",
+      "direct": false,
+      "range": "*",
+      "installed": [
+        "2.0.1"
+      ],
+      "advisories": [
+        "GHSA-jmr9-qjv8-65gv",
+        "GHSA-7pqw-9j4j-h8q3"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron"
+      ]
+    },
+    {
+      "name": "form-data",
+      "severity": "high",
+      "direct": false,
+      "range": "4.0.0 - 4.0.5",
+      "installed": [
+        "4.0.5"
+      ],
+      "advisories": [
+        "GHSA-hmw2-7cc7-3qxx"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "glob",
+      "severity": "moderate",
+      "direct": false,
+      "range": "9.0.0 - 14.0.1",
+      "installed": [
+        "10.5.0"
+      ],
+      "advisories": [
+        "GHSA-3g3m-2fjr-6pw4"
+      ],
+      "via": [
+        "minimatch"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "ip-address",
+      "severity": "high",
+      "direct": false,
+      "range": "<=10.7.3",
+      "installed": [
+        "10.1.0"
+      ],
+      "advisories": [
+        "GHSA-v2v4-37r5-5v8g",
+        "GHSA-mwp4-54f8-5fhr",
+        "GHSA-rpw4-54j3-4h4q",
+        "GHSA-j6r3-76f7-8jcv",
+        "GHSA-h3mg-xc3c-68pw",
+        "GHSA-rxp7-6hxx-x8q5"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "js-yaml",
+      "severity": "high",
+      "direct": false,
+      "range": "4.0.0 - 4.3.1",
+      "installed": [
+        "4.1.1"
+      ],
+      "advisories": [
+        "GHSA-h67p-54hq-rp68",
+        "GHSA-52cp-r559-cp3m",
+        "GHSA-5p4m-2wfm-xmqj",
+        "GHSA-2883-xcg3-v3hh"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "make-fetch-happen",
+      "severity": "moderate",
+      "direct": false,
+      "range": "13.0.0 - 15.0.6",
+      "installed": [
+        "14.0.3"
+      ],
+      "advisories": [],
+      "via": [
+        "cacache"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "minimatch",
+      "severity": "moderate",
+      "direct": false,
+      "range": "7.0.0 - 11.0.0",
+      "installed": [
+        "9.0.9",
+        "10.2.5"
+      ],
+      "advisories": [
+        "GHSA-g3hv-75wg-m249"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "monaco-editor",
+      "severity": "moderate",
+      "direct": true,
+      "range": "0.54.0-dev-20250909 - 0.56.0-dev-20260625",
+      "installed": [
+        "0.55.1"
+      ],
+      "advisories": [],
+      "via": [
+        "dompurify"
+      ],
+      "reachesThrough": [
+        "@monaco-editor/react",
+        "monaco-editor"
+      ]
+    },
+    {
+      "name": "nanoid",
+      "severity": "high",
+      "direct": false,
+      "range": "<=3.3.17",
+      "installed": [
+        "3.3.11"
+      ],
+      "advisories": [
+        "GHSA-28wg-ghj8-5hjv",
+        "GHSA-2v37-7h3g-55p8",
+        "GHSA-xwg4-73v4-xw9w"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "vite"
+      ]
+    },
+    {
+      "name": "node-gyp",
+      "severity": "moderate",
+      "direct": false,
+      "range": "10.0.0 - 12.2.0",
+      "installed": [
+        "11.5.0"
+      ],
+      "advisories": [],
+      "via": [
+        "make-fetch-happen"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "postcss",
+      "severity": "high",
+      "direct": false,
+      "range": "<=8.5.22",
+      "installed": [
+        "8.5.9"
+      ],
+      "advisories": [
+        "GHSA-qx2v-qp2m-jg93",
+        "GHSA-6g55-p6wh-862q",
+        "GHSA-fxqj-rqcc-2cmp",
+        "GHSA-r28c-9q8g-f849"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "vite"
+      ]
+    },
+    {
+      "name": "source-map-js",
+      "severity": "high",
+      "direct": false,
+      "range": "1.0.0 - 1.2.1",
+      "installed": [
+        "1.2.1"
+      ],
+      "advisories": [
+        "GHSA-68fv-2mgg-jv7q"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "vite"
+      ]
+    },
+    {
+      "name": "tar",
+      "severity": "critical",
+      "direct": false,
+      "range": "<=7.5.20",
+      "installed": [
+        "7.5.13"
+      ],
+      "advisories": [
+        "GHSA-vmf3-w455-68vh",
+        "GHSA-w8wr-v893-vjvp",
+        "GHSA-23hp-3jrh-7fpw",
+        "GHSA-8x88-c5mf-7j5w",
+        "GHSA-gvwx-54wh-qm9j",
+        "GHSA-r292-9mhp-454m"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "tmp",
+      "severity": "high",
+      "direct": false,
+      "range": "<0.2.6",
+      "installed": [
+        "0.2.5"
+      ],
+      "advisories": [
+        "GHSA-ph9p-34f9-6g65"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "vite",
+      "severity": "high",
+      "direct": true,
+      "range": "8.0.0 - 8.1.5",
+      "installed": [
+        "8.0.8"
+      ],
+      "advisories": [
+        "GHSA-v6wh-96g9-6wx3",
+        "GHSA-698v-4r3x-3vcv",
+        "GHSA-r825-w8mm-5pxw",
+        "GHSA-587h-7wmj-h5pm",
+        "GHSA-9jrq-w75r-8gcw",
+        "GHSA-rq7h-c2jc-7f22",
+        "GHSA-fx2h-pf6j-xcff"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "@vitejs/plugin-react",
+        "vite",
+        "vitest"
+      ]
+    },
+    {
+      "name": "vitest",
+      "severity": "moderate",
+      "direct": true,
+      "range": "2.1.0-beta.1 - 4.1.10",
+      "installed": [
+        "4.1.3"
+      ],
+      "advisories": [
+        "GHSA-82fw-gwwq-j7x9"
+      ],
+      "via": [
+        "@vitest/mocker"
+      ],
+      "reachesThrough": [
+        "vitest"
+      ]
+    }
+  ]
+}

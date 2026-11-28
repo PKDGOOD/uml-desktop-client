@@ -20,6 +20,7 @@
 - [Korean introduction](ko/README.md)
 
 - [Open-source preparation evidence](reviews/2026-09-26-open-source-readiness.md)
+- [Dependency disposition ledger, 2026-11-28](reviews/2026-11-28-dependency-audit.md)
 
 ## Historical design and review
 
