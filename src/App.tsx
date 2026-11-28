@@ -47,16 +47,8 @@ interface ElectronAPI {
   saveProject(filePath: string, data: string): Promise<void>;
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean>;
   loadProject(filePath: string): Promise<string>;
-  showSaveDialog(options: {
-    title?: string;
-    defaultPath?: string;
-    filters?: { name: string; extensions: string[] }[];
-  }): Promise<string | null>;
-  showOpenDialog(options: {
-    title?: string;
-    filters?: { name: string; extensions: string[] }[];
-    properties?: string[];
-  }): Promise<string | null>;
+  showSaveDialog(suggestedName: string): Promise<string | null>;
+  showOpenDialog(): Promise<string | null>;
   getRecentProjects(): Promise<string[]>;
   addRecentProject(path: string): Promise<void>;
 }
@@ -275,11 +267,7 @@ const App: React.FC = () => {
       let savePath = projectFilePath;
       const api = window.electronAPI;
       if (api && !savePath) {
-        savePath = await api.showSaveDialog({
-          title: 'Save Project',
-          defaultPath: `${workspace.project.metadata.name}.uml.json`,
-          filters: [{ name: 'UML Project', extensions: ['uml.json'] }],
-        });
+        savePath = await api.showSaveDialog(workspace.project.metadata.name);
         if (!savePath) {
           setFileNotice(null);
           return;
@@ -371,11 +359,7 @@ const App: React.FC = () => {
     fileBusyRef.current = true;
     setFileBusy(true);
     try {
-      const path = await api.showOpenDialog({
-        title: 'Open Project',
-        filters: [{ name: 'UML Project', extensions: ['uml.json'] }],
-        properties: ['openFile'],
-      });
+      const path = await api.showOpenDialog();
       if (path && await loadProjectContent(await api.loadProject(path), path)) await rememberProject(path);
     } catch (error) {
       setFileNotice({ text: `Could not open project: ${(error as Error).message}`, error: true });

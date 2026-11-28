@@ -1,20 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-export interface SaveDialogOptions {
-  title?: string;
-  defaultPath?: string;
-  filters?: { name: string; extensions: string[] }[];
-}
-
-export interface OpenDialogOptions {
-  title?: string;
-  defaultPath?: string;
-  filters?: { name: string; extensions: string[] }[];
-  properties?: ('openFile' | 'openDirectory' | 'multiSelections')[];
-}
-
+// The renderer's only route to privileged operations. The main process checks
+// the caller and every argument again (electron/ipcPolicy.ts); this file only
+// names the operations.
 contextBridge.exposeInMainWorld('electronAPI', {
-  // File I/O
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean> {
     return ipcRenderer.invoke('ipc:save-export', name, format, data);
   },
@@ -24,22 +13,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   loadProject(filePath: string): Promise<string> {
     return ipcRenderer.invoke('ipc:load-project', filePath);
   },
-  saveDiagram(filePath: string, data: string): Promise<void> {
-    return ipcRenderer.invoke('ipc:save-diagram', filePath, data);
+  showSaveDialog(suggestedName: string): Promise<string | null> {
+    return ipcRenderer.invoke('ipc:show-save-dialog', suggestedName);
   },
-  loadDiagram(filePath: string): Promise<string> {
-    return ipcRenderer.invoke('ipc:load-diagram', filePath);
+  showOpenDialog(): Promise<string | null> {
+    return ipcRenderer.invoke('ipc:show-open-dialog');
   },
-
-  // Dialogs
-  showSaveDialog(options: SaveDialogOptions): Promise<string | null> {
-    return ipcRenderer.invoke('ipc:show-save-dialog', options);
-  },
-  showOpenDialog(options: OpenDialogOptions): Promise<string | null> {
-    return ipcRenderer.invoke('ipc:show-open-dialog', options);
-  },
-
-  // Recent Projects
   getRecentProjects(): Promise<string[]> {
     return ipcRenderer.invoke('ipc:get-recent-projects');
   },

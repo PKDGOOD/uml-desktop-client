@@ -2,8 +2,19 @@ import { app, BrowserWindow, dialog } from 'electron';
 import path from 'path';
 import { registerFileIOHandlers } from './fileIO';
 import { registerRecentProjectsHandlers } from './recentProjects';
+import { appUrlMatcher, type CallerPolicy } from './ipcPolicy';
 
 let mainWindow: BrowserWindow | null = null;
+
+// A06.01: only windows created here, showing the app page, may call privileged IPC.
+const appWindows = new Set<number>();
+const callerPolicy: CallerPolicy = {
+  isAppWindow: (id) => appWindows.has(id),
+  isAppUrl: appUrlMatcher({
+    devServerUrl: process.env.VITE_DEV_SERVER_URL,
+    indexFile: path.join(__dirname, '../dist/index.html'),
+  }),
+};
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -15,6 +26,10 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
+
+  const contentsId = mainWindow.webContents.id;
+  appWindows.add(contentsId);
+  mainWindow.webContents.once('destroyed', () => appWindows.delete(contentsId));
 
   mainWindow.webContents.on('will-prevent-unload', (event) => {
     if (!mainWindow) return;
@@ -39,8 +54,8 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  registerFileIOHandlers();
-  registerRecentProjectsHandlers();
+  registerFileIOHandlers(callerPolicy);
+  registerRecentProjectsHandlers(callerPolicy);
   createWindow();
 });
 

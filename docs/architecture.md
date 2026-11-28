@@ -39,7 +39,19 @@ Desktop: `App → preload → IPC → fileIO → atomicWrite`. Browser: file inp
 
 History uses `VersionManager + localVersionStorage`. Snapshots stay in the local profile and are not included in `.uml.json` files. They are not automatic crash recovery or portable backups.
 
-Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present; approved-path/sender validation and CSP/navigation hardening are still roadmap work.
+Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present; CSP/navigation hardening is still roadmap work.
+
+### Privileged IPC boundary
+
+The renderer is treated as untrusted input. Data flow: renderer → `window.electronAPI` (`electron/preload.ts`, names operations only) → `ipcRenderer.invoke(channel, ...args)` → `registerOperation` (`electron/ipcPolicy.ts`) → operation in `electron/fileIO.ts` or `electron/recentProjects.ts` → dialog or file system.
+
+`registerOperation` runs these checks, in order, before the operation is called, so a refused call has no privileged side effect:
+
+1. **Caller.** The sending frame still exists, belongs to a window created in `electron/main.ts` (tracked by webContents id until it is destroyed), is that window's main frame (no subframes), and shows the app page: the packaged `dist/index.html` file URL, or the dev server origin in development.
+2. **Arity.** Exactly the declared number of arguments; extra or missing arguments are refused.
+3. **Payload.** Each argument passes its declared check: type, UTF-8 byte ceiling (`electron/ipcLimits.ts`: 16 MiB project, which matches `PROJECT_LIMITS.fileBytes`, 64 MiB export, 1 KiB names, 4 KiB paths), allowed values and pattern.
+
+Only registered channels exist, and a test keeps the preload's channel list equal to the registered set. Dialogs open on the calling window, with titles, filters and properties chosen by the main process, not the renderer. Every new privileged operation, including history and recovery storage, must be added through `registerOperation`.
 
 ## Build and development
 
