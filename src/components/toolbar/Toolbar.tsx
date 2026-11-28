@@ -3,40 +3,25 @@
 // =============================================================================
 
 import React from 'react';
-import { CONNECTOR_TYPES } from '../../engine/elementFactory';
+import { CONNECTOR_TYPES, ELEMENT_TYPES } from '../../engine/elementFactory';
 import type { CanvasTool, ConnectorType, DiagramType, ElementType } from '../../types';
 
-/** Tools available per diagram type */
-export const DIAGRAM_TOOLS: Record<DiagramType, { type: ElementType; label: string }[]> = {
-  class: [
-    { type: 'class', label: 'Class' },
-    { type: 'interface', label: 'Interface' },
-    { type: 'abstract-class', label: 'Abstract Class' },
-    { type: 'enum', label: 'Enum' },
-  ],
-  sequence: [
-    { type: 'lifeline', label: 'Lifeline' },
-  ],
-  usecase: [
-    { type: 'actor', label: 'Actor' },
-    { type: 'usecase', label: 'Use Case' },
-    { type: 'system-boundary', label: 'System Boundary' },
-  ],
-  activity: [
-    { type: 'action', label: 'Action' },
-    { type: 'decision', label: 'Decision' },
-    { type: 'fork', label: 'Fork' },
-    { type: 'join', label: 'Join' },
-    { type: 'initial-node', label: 'Initial Node' },
-    { type: 'final-node', label: 'Final Node' },
-  ],
-  state: [
-    { type: 'state', label: 'State' },
-    { type: 'composite-state', label: 'Composite State' },
-    { type: 'initial-state', label: 'Initial State' },
-    { type: 'final-state', label: 'Final State' },
-  ],
-};
+const ELEMENT_LABELS: Partial<Record<ElementType, string>> = { usecase: 'Use Case' };
+
+/** A readable label for a tool kind: `abstract-class` → "Abstract Class". */
+export const toolLabel = (type: ElementType | ConnectorType): string =>
+  ELEMENT_LABELS[type as ElementType] ?? type.split('-').map((part) => part[0].toUpperCase() + part.slice(1)).join(' ');
+
+/**
+ * Tools available per diagram type. They come from the same capability lists the
+ * rules use (A05.12), so the toolbar never offers a shape the diagram would refuse.
+ */
+export const DIAGRAM_TOOLS: Record<DiagramType, { type: ElementType; label: string }[]> = Object.fromEntries(
+  (Object.keys(ELEMENT_TYPES) as DiagramType[]).map((diagramType) => [
+    diagramType,
+    ELEMENT_TYPES[diagramType].map((type) => ({ type, label: toolLabel(type) })),
+  ]),
+) as Record<DiagramType, { type: ElementType; label: string }[]>;
 
 const DIAGRAM_TYPE_LABELS: Record<DiagramType, string> = {
   class: 'Class Diagram',

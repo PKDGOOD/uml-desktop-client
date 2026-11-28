@@ -39,9 +39,11 @@ describe('ClipboardManager', () => {
       expect(clipboard.hasContent()).toBe(true);
     });
 
-    it('returns true after cut', () => {
-      clipboard.cut([makeElement('e1', 10, 20)], []);
-      expect(clipboard.hasContent()).toBe(true);
+    it('counts only content from the asked diagram kind', () => {
+      clipboard.copy([makeElement('e1', 10, 20)], [], 'state');
+      expect(clipboard.hasContent('state')).toBe(true);
+      expect(clipboard.hasContent('class')).toBe(false);
+      expect(clipboard.sourceType()).toBe('state');
     });
 
     it('returns false when copying empty elements array', () => {
@@ -84,31 +86,6 @@ describe('ClipboardManager', () => {
 
       const result = clipboard.paste({ x: 0, y: 0 });
       expect(result.connectors[0].label).toBeUndefined();
-    });
-  });
-
-  describe('cut()', () => {
-    it('returns the elements passed in for removal', () => {
-      const el = makeElement('e1', 10, 20);
-      const returned = clipboard.cut([el], []);
-      expect(returned).toEqual([el]);
-    });
-
-    it('stores content in clipboard for paste', () => {
-      clipboard.cut([makeElement('e1', 10, 20)], []);
-      expect(clipboard.hasContent()).toBe(true);
-    });
-
-    it('exposes cut elements via getCutElements()', () => {
-      const el = makeElement('e1', 10, 20);
-      clipboard.cut([el], []);
-      expect(clipboard.getCutElements()).toEqual([el]);
-    });
-
-    it('clears cutElements after copy', () => {
-      clipboard.cut([makeElement('e1', 10, 20)], []);
-      clipboard.copy([makeElement('e2', 30, 40)], []);
-      expect(clipboard.getCutElements()).toBeNull();
     });
   });
 

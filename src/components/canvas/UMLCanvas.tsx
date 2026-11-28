@@ -8,17 +8,22 @@ import { useDiagramStore } from '../../store/diagramStore';
 import { useCanvasControls } from './useCanvasControls';
 import { ElementRenderer } from './ElementRenderer';
 import { ConnectorRenderer } from './ConnectorRenderer';
-import { createCanvasConnector, createCanvasElement } from '../../engine/elementFactory';
-import { ClipboardManager } from '../../engine/clipboardManager';
-import { deletionPrompt, descendantsOf, withoutSelectedOwners } from '../../engine/containment';
+import { createCanvasElement } from '../../engine/elementFactory';
+import { connectorToolClick, toolProblem } from '../../engine/toolRules';
+import { MAX_ZOOM, MIN_ZOOM } from '../../engine/viewport';
+import { EMPTY_SELECTION, clickSelection, marqueeSelection, pruneSelection, type CanvasSelection } from '../../engine/selection';
+import { ClipboardManager, collectClipboardContent, cutToClipboard } from '../../engine/clipboardManager';
+import { deletionPrompt, withoutSelectedOwners } from '../../engine/containment';
 import { messageRows } from '../../parser/dsl/messageOrder';
 import type { CanvasTool, Position, Size, CanvasChange } from '../../types';
 
 export interface UMLCanvasProps {
   width: number;
   height: number;
-  /** Called when a canvas change occurs (for SyncEngine integration) */
-  onCanvasChange?: (change: CanvasChange) => void;
+  /** Called when a canvas change occurs (for SyncEngine integration); returning false means the app refused it. */
+  onCanvasChange?: (change: CanvasChange) => boolean | void;
+  /** Tells the user why a canvas action did nothing (for example a paste into another diagram kind). */
+  onNotice?: (message: string) => void;
   /** Asks before a container is deleted with its contents; true goes ahead. Defaults to the browser's confirm. */
   confirmDelete?: (question: string) => boolean;
   /** Called when an element is double-clicked (for Property Panel) */
@@ -30,6 +35,8 @@ export interface UMLCanvasProps {
   restoreSelection?: { ids: string[]; connectorIds?: string[]; token: number };
   /** Active element placement tool */
   activeTool?: CanvasTool | null;
+  /** Escape with no connection in progress puts the active tool down (A05.12). */
+  onToolCancel?: () => void;
   readOnly?: boolean;
 }
 
@@ -37,25 +44,36 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   width,
   height,
   onCanvasChange,
+  onNotice,
   confirmDelete,
   onElementDoubleClick,
   onSelectionChange,
   restoreSelection,
   activeTool = null,
+  onToolCancel,
   readOnly = false,
 }) => {
   const diagram = useDiagramStore((s) => s.diagram);
-  const { viewport, stageRef, handleWheel, setViewport, fitAll, handleDragEnd } =
+  const { viewport, stageRef, handleWheel, setViewport, zoomBy, resetZoom, fitAll, handleDragEnd } =
     useCanvasControls(diagram?.viewport);
 
-  const [selectedElementIds, setSelectedElementIds] = useState<Set<string>>(new Set());
-  const [selectedConnectorIds, setSelectedConnectorIds] = useState<Set<string>>(new Set());
+  // One selection of elements and connectors, always of the diagram on screen (A05.14).
+  const [rawSelection, setSelection] = useState<CanvasSelection>(EMPTY_SELECTION);
+  // Undo, a text edit or a refused command can remove objects: never keep, show or act on them.
+  const selection = React.useMemo(() => pruneSelection(diagram, rawSelection), [diagram, rawSelection]);
+  useEffect(() => { if (selection !== rawSelection) setSelection(selection); }, [selection, rawSelection]);
+  const selectedElementIds = selection.elements;
+  const selectedConnectorIds = selection.connectors;
+  const select = useCallback((elementIds: Iterable<string>, connectorIds: Iterable<string> = []) => {
+    setSelection({ elements: new Set(elementIds), connectors: new Set(connectorIds) });
+  }, []);
   const [connectorSourceId, setConnectorSourceId] = useState<string | null>(null);
   const [selectionRect, setSelectionRect] = useState<{
     start: Position;
     end: Position;
   } | null>(null);
   const isSelecting = useRef(false);
+  const marqueeAdditive = useRef(false);
   const clipboard = useRef(new ClipboardManager());
   const [copiedType, setCopiedType] = useState<string | null>(null);
   const pasteOffset = useRef(24);
@@ -109,69 +127,44 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   const handleElementSelect = useCallback(
     (elementId: string, shiftKey: boolean) => {
       if (activeTool?.kind === 'connector' && diagram) {
-        if (!connectorSourceId) {
-          setConnectorSourceId(elementId);
-          setSelectedElementIds(new Set([elementId]));
-          setSelectedConnectorIds(new Set());
-          return;
+        // Source, then target: only a pair the rules accept creates exactly one connection (A05.12).
+        const step = connectorToolClick(diagram, activeTool, connectorSourceId, elementId);
+        if (step.kind === 'source') {
+          setConnectorSourceId(step.sourceId);
+          select([step.sourceId], []);
+        } else if (step.kind === 'refuse') {
+          setConnectorSourceId(step.sourceId);
+          onNotice?.(step.message);
+        } else {
+          setConnectorSourceId(null);
+          if (onCanvasChange?.({ type: 'connector-add', connector: step.connector }) !== false) {
+            select([], [step.connector.id]);
+          }
         }
-
-        const connector = createCanvasConnector(
-          diagram.type,
-          activeTool.type,
-          connectorSourceId,
-          elementId,
-        );
-        if (connector) {
-          onCanvasChange?.({ type: 'connector-add', connector });
-          setSelectedElementIds(new Set());
-          setSelectedConnectorIds(new Set([connector.id]));
-        }
-        setConnectorSourceId(null);
         return;
       }
 
-      setSelectedConnectorIds(new Set());
-      setSelectedElementIds((prev) => {
-        const next = new Set(shiftKey ? prev : []);
-        if (next.has(elementId) && shiftKey) {
-          next.delete(elementId);
-        } else {
-          next.add(elementId);
-        }
-        return next;
-      });
+      if (diagram) setSelection((current) => clickSelection(diagram, current, { kind: 'element', id: elementId }, shiftKey));
     },
-    [activeTool, connectorSourceId, diagram, onCanvasChange],
+    [activeTool, connectorSourceId, diagram, onCanvasChange, onNotice],
   );
 
   const handleConnectorSelect = useCallback(
     (connectorId: string, shiftKey: boolean) => {
-      setSelectedElementIds(new Set());
-      setSelectedConnectorIds((prev) => {
-        const next = new Set(shiftKey ? prev : []);
-        if (next.has(connectorId) && shiftKey) {
-          next.delete(connectorId);
-        } else {
-          next.add(connectorId);
-        }
-        return next;
-      });
+      if (diagram) setSelection((current) => clickSelection(diagram, current, { kind: 'connector', id: connectorId }, shiftKey));
     },
-    [],
+    [diagram],
   );
 
   const clearSelection = useCallback(() => {
-    setSelectedElementIds(new Set());
-    setSelectedConnectorIds(new Set());
+    setSelection(EMPTY_SELECTION);
   }, []);
 
   const restoredToken = useRef(restoreSelection?.token);
   useEffect(() => {
     if (!restoreSelection || restoreSelection.token === restoredToken.current) return;
     restoredToken.current = restoreSelection.token;
-    setSelectedElementIds(new Set(restoreSelection.ids));
-    setSelectedConnectorIds(new Set(restoreSelection.connectorIds ?? []));
+    select(restoreSelection.ids, restoreSelection.connectorIds ?? []);
   }, [restoreSelection]);
 
   // Selection belongs to one diagram: never carry it over to another (A04.11).
@@ -188,45 +181,44 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       ...connectorIds.map((connectorId): CanvasChange => ({ type: 'connector-delete', connectorId })),
       ...elementIds.map((elementId): CanvasChange => ({ type: 'element-delete', elementId })),
     ];
-    if (changes.length > 0) onCanvasChange?.({ type: 'batch', changes });
+    if (changes.length > 0 && onCanvasChange?.({ type: 'batch', changes }) === false) return false;
     clearSelection();
     return true;
   }, [diagram, confirmDelete, onCanvasChange, clearSelection]);
 
+  /**
+   * Copy takes the selection with everything it owns and the connections among them (A05.11).
+   * Cut fills the clipboard only once the originals are gone: a canceled or refused delete keeps both.
+   */
   const copySelection = useCallback((cut = false) => {
     if (readOnly || !diagram) return;
-    // A container is copied or cut with everything it owns, so nothing that a cut deletes is lost to a paste.
-    const chosen = elements.filter((element) => selectedElementIds.has(element.id));
-    const ids = new Set(chosen.map((element) => element.id));
-    const selected = [...chosen, ...chosen.flatMap((element) => descendantsOf(diagram, element.id)).filter((below) => !ids.has(below.id) && ids.add(below.id))];
-    if (!selected.length) return;
-    clipboard.current.copy(selected, connectors.filter((connector) => ids.has(connector.sourceId) && ids.has(connector.targetId)));
+    const ids = [...selectedElementIds];
+    if (cut) {
+      if (!cutToClipboard(clipboard.current, diagram, ids, (chosen) => deleteItems(chosen, []))) return;
+    } else {
+      const content = collectClipboardContent(diagram, ids);
+      if (!content) return;
+      clipboard.current.store(content);
+    }
     setCopiedType(diagram.type);
     pasteOffset.current = 24;
-    if (cut) {
-      deleteItems(selected.map((element) => element.id), []);
-    }
-  }, [readOnly, diagram, elements, connectors, selectedElementIds, deleteItems]);
+  }, [readOnly, diagram, selectedElementIds, deleteItems]);
 
+  /** Pastes fresh copies as one undo step; content from another diagram kind is refused (A05.11). */
   const pasteSelection = useCallback(() => {
-    if (readOnly || !diagram || copiedType !== diagram.type || !clipboard.current.hasContent()) return;
-    const pasted = clipboard.current.paste({ x: -viewport.x / viewport.zoom + pasteOffset.current, y: -viewport.y / viewport.zoom + pasteOffset.current });
-    const names = new Set(elements.map((element) => element.properties.name));
-    for (const element of pasted.elements) {
-      const base = element.properties.name;
-      let name = base, suffix = 2;
-      while (names.has(name)) name = `${base}${suffix++}`;
-      element.properties.name = name;
-      names.add(name);
+    if (readOnly || !diagram) return;
+    const plan = clipboard.current.pasteInto(diagram, {
+      x: Math.round(-viewport.x / viewport.zoom + pasteOffset.current),
+      y: Math.round(-viewport.y / viewport.zoom + pasteOffset.current),
+    });
+    if (!plan.ok) {
+      if (plan.reason === 'diagram-type') onNotice?.(plan.message);
+      return;
     }
-    onCanvasChange?.({ type: 'batch', changes: [
-      ...pasted.elements.map((element): CanvasChange => ({ type: 'element-add', element })),
-      ...pasted.connectors.map((connector): CanvasChange => ({ type: 'connector-add', connector })),
-    ] });
+    if (onCanvasChange?.(plan.change) === false) return;
     pasteOffset.current += 24;
-    setSelectedElementIds(new Set(pasted.elements.map((element) => element.id)));
-    setSelectedConnectorIds(new Set());
-  }, [readOnly, diagram, copiedType, viewport, elements, onCanvasChange]);
+    select(plan.elementIds, []);
+  }, [readOnly, diagram, viewport, onCanvasChange, onNotice]);
 
   const isTypingTarget = (target: EventTarget | null): boolean => {
     if (!(target instanceof HTMLElement)) return false;
@@ -235,13 +227,21 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (readOnly || isTypingTarget(event.target)) return;
+      if (isTypingTarget(event.target)) return;
+      if (event.key === 'Escape' && activeTool) {
+        // First Escape drops a connection in progress, the next one puts the tool down.
+        event.preventDefault();
+        if (connectorSourceId) setConnectorSourceId(null);
+        else onToolCancel?.();
+        return;
+      }
+      if (readOnly) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey) {
         const key = event.key.toLowerCase();
         if ((key === 'c' || key === 'x') && selectedElementIds.size) {
           event.preventDefault(); copySelection(key === 'x'); return;
         }
-        if (key === 'v' && copiedType === diagram?.type && clipboard.current.hasContent()) {
+        if (key === 'v' && clipboard.current.hasContent()) {
           event.preventDefault(); pasteSelection(); return;
         }
       }
@@ -257,7 +257,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [deleteItems, readOnly, selectedConnectorIds, selectedElementIds, copySelection, pasteSelection, copiedType, diagram?.type]);
+  }, [deleteItems, readOnly, selectedConnectorIds, selectedElementIds, copySelection, pasteSelection, activeTool, connectorSourceId, onToolCancel]);
 
   // --- Drag selection box ---
 
@@ -274,16 +274,25 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       const x = (pos.x - viewport.x) / viewport.zoom;
       const y = (pos.y - viewport.y) / viewport.zoom;
 
-      if (activeTool?.kind === 'element' && diagram) {
-        const element = createCanvasElement(diagram.type, activeTool.type, { x, y }, elements);
-        if (element) {
-          onCanvasChange?.({ type: 'element-add', element });
-          setSelectedElementIds(new Set([element.id]));
-          setSelectedConnectorIds(new Set());
+      if (activeTool && diagram) {
+        const problem = toolProblem(diagram.type, activeTool);
+        if (problem) {
+          onNotice?.(problem);
           return;
         }
+        if (activeTool.kind === 'element') {
+          const element = createCanvasElement(diagram.type, activeTool.type, { x: Math.round(x), y: Math.round(y) }, elements);
+          if (element && onCanvasChange?.({ type: 'element-add', element }) !== false) {
+            select([element.id], []);
+          }
+          return;
+        }
+        // An empty spot is no target: a connection in progress is dropped, nothing is created.
+        setConnectorSourceId(null);
+        return;
       }
 
+      marqueeAdditive.current = Boolean(e.evt.shiftKey);
       if (!e.evt.shiftKey) {
         clearSelection();
       }
@@ -291,7 +300,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       isSelecting.current = true;
       setSelectionRect({ start: { x, y }, end: { x, y } });
     },
-    [activeTool, clearSelection, diagram, elements, onCanvasChange, readOnly, viewport],
+    [activeTool, clearSelection, diagram, elements, onCanvasChange, onNotice, readOnly, viewport],
   );
 
   const handleStageMouseMove = useCallback(
@@ -319,32 +328,13 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
     isSelecting.current = false;
 
     const { start, end } = selectionRect;
-    const minX = Math.min(start.x, end.x);
-    const maxX = Math.max(start.x, end.x);
-    const minY = Math.min(start.y, end.y);
-    const maxY = Math.max(start.y, end.y);
-
     // Only select if the rect is big enough (avoid accidental clicks)
-    if (maxX - minX > 5 || maxY - minY > 5) {
-      const selected = new Set<string>();
-      for (const el of elements) {
-        const elRight = el.position.x + el.size.width;
-        const elBottom = el.position.y + el.size.height;
-        if (
-          el.position.x < maxX &&
-          elRight > minX &&
-          el.position.y < maxY &&
-          elBottom > minY
-        ) {
-          selected.add(el.id);
-        }
-      }
-      setSelectedElementIds(selected);
-      setSelectedConnectorIds(new Set());
+    if (diagram && (Math.abs(end.x - start.x) > 5 || Math.abs(end.y - start.y) > 5)) {
+      setSelection((current) => marqueeSelection(diagram, current, start, end, marqueeAdditive.current));
     }
 
     setSelectionRect(null);
-  }, [selectionRect, elements]);
+  }, [selectionRect, diagram]);
 
   // --- Element actions ---
 
@@ -385,8 +375,8 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   // --- Fit all ---
 
   const handleFitAll = useCallback(() => {
-    fitAll(elements, width, height);
-  }, [fitAll, elements, width, height]);
+    fitAll(elements, connectors, width, height);
+  }, [fitAll, elements, connectors, width, height]);
 
   // --- Alignment helpers ---
 
@@ -569,7 +559,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
 
       {activeTool?.kind === 'connector' && (
         <div className="canvas-hint">
-          {connectorSourceId ? 'Choose the target element to finish the connector.' : 'Choose a source element to start the connector.'}
+          {connectorSourceId ? 'Choose the target element to finish the connector, or press Escape to start over.' : 'Choose a source element to start the connector. Escape puts the tool down.'}
         </div>
       )}
 
@@ -577,7 +567,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       <div className="canvas-controls">
         <button className="canvas-floating-button" disabled={readOnly || !selectedElementIds.size} onClick={() => copySelection()} title="Copy selected shapes (Cmd/Ctrl+C)">Copy</button>
         <button className="canvas-floating-button" disabled={readOnly || !selectedElementIds.size} onClick={() => copySelection(true)} title="Cut selected shapes (Cmd/Ctrl+X)">Cut</button>
-        <button className="canvas-floating-button" disabled={readOnly || copiedType !== diagram?.type} onClick={pasteSelection} title="Paste shapes (Cmd/Ctrl+V)">Paste</button>
+        <button className="canvas-floating-button" disabled={readOnly || copiedType !== diagram?.type} onClick={pasteSelection} title={copiedType && copiedType !== diagram?.type ? `Copied shapes belong to a ${copiedType} diagram` : 'Paste shapes (Cmd/Ctrl+V)'}>Paste</button>
         <button
           onClick={handleFitAll}
           className="canvas-floating-button"
@@ -587,9 +577,11 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
         </button>
       </div>
 
-      {/* Zoom indicator */}
+      {/* Zoom: view only, never an edit (A05.13) */}
       <div className="zoom-badge">
-        {Math.round(viewport.zoom * 100)}%
+        <button className="zoom-button" onClick={() => zoomBy(-1, width, height)} disabled={viewport.zoom <= MIN_ZOOM} title="Zoom out" aria-label="Zoom out">−</button>
+        <button className="zoom-button" onClick={() => resetZoom(width, height)} title="Reset zoom to 100%">{Math.round(viewport.zoom * 100)}%</button>
+        <button className="zoom-button" onClick={() => zoomBy(1, width, height)} disabled={viewport.zoom >= MAX_ZOOM} title="Zoom in" aria-label="Zoom in">+</button>
       </div>
     </div>
   );
