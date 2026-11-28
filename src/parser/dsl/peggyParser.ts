@@ -1,29 +1,11 @@
 // =============================================================================
-// DSL Parser - peggy-based runtime parser
+// DSL Parser - parser generated from uml.pegjs at build time
 // =============================================================================
 
-import peggy from 'peggy';
 import type { DiagramData, DSLParseResult, DSLError } from '../../types';
 import type { DiagramSpans } from './sourceSpans';
-
-// Import the grammar as a raw string
-import umlGrammar from './uml.pegjs?raw';
-
-let cachedParser: peggy.Parser | null = null;
-
-/**
- * Get or create the peggy parser instance (cached for performance).
- */
-function getParser(): peggy.Parser {
-  if (!cachedParser) {
-    cachedParser = peggy.generate(umlGrammar, {
-      error: (stage: string, message: string, location?: peggy.LocationRange) => {
-        throw new Error(`Grammar error at ${stage}: ${message}`);
-      },
-    } as peggy.BuildOptionsBase);
-  }
-  return cachedParser;
-}
+// Compiled from the grammar at build time (A09.01, build/peggyGrammar.ts).
+import { parse } from './uml.pegjs';
 
 /**
  * Parse DSL text into a DiagramData structure using the peggy parser.
@@ -59,8 +41,7 @@ export function parseDSLWithSpans(text: string): DSLParseWithSpansResult {
   }
 
   try {
-    const parser = getParser();
-    const { diagram, spans } = parser.parse(text) as { diagram: DiagramData; spans: DiagramSpans };
+    const { diagram, spans } = parse(text) as { diagram: DiagramData; spans: DiagramSpans };
     // Text order is message order (A04.08).
     if (diagram.type === 'sequence') diagram.connectors.forEach((connector, index) => { connector.messageOrder = index + 1; });
     return { success: true, diagram, spans };
@@ -85,13 +66,6 @@ export function parseDSLWithSpans(text: string): DSLParseWithSpansResult {
       }],
     };
   }
-}
-
-/**
- * Reset the cached parser (useful for testing).
- */
-export function resetParser(): void {
-  cachedParser = null;
 }
 
 // Type guard for peggy SyntaxError

@@ -4,9 +4,10 @@
 
 import React, { useRef, useCallback, useState, useEffect } from 'react';
 import Editor, { loader, type OnMount, type OnChange } from '@monaco-editor/react';
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
-import 'monaco-editor/esm/vs/editor/edcore.main.js';
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
+// The editor API plus its built-in features, without the bundled languages.
+import * as monaco from 'monaco-editor/editor';
+import 'monaco-editor/features/register.all';
+import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import type { DSLError } from '../../types';
 
 // Bundle the editor and its worker locally instead of fetching code from a CDN.

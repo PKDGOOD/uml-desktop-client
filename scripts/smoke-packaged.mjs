@@ -13,10 +13,12 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const mac = process.platform === 'darwin';
+assert.ok(mac || process.platform === 'linux', 'This harness validates macOS and Linux builds only.');
 const binary = process.argv.find((arg) => arg.startsWith('--app='))?.slice(6)
-  ?? path.join(root, 'release/mac-arm64/UML Studio.app/Contents/MacOS/UML Studio');
+  ?? (mac ? path.join(root, 'release/mac-arm64/UML Studio.app/Contents/MacOS/UML Studio')
+    : path.join(root, 'release/linux-unpacked/uml-desktop-client'));
 const expectF5 = process.argv.includes('--expect-f5');
-assert.equal(process.platform, 'darwin', 'This baseline harness currently validates macOS only.');
 await fs.access(binary);
 await fs.mkdir(path.join(root, '.artifacts.local'), { recursive: true });
 const output = await fs.mkdtemp(path.join(root, '.artifacts.local', 'packaged-smoke-'));
@@ -27,11 +29,14 @@ const svgPath = path.join(output, 'order.svg');
 const source = await fs.readFile(path.join(root, 'examples/alpha-class.uml'), 'utf8');
 const report = { platform: `${os.platform()} ${os.release()} ${os.arch()}`, binary,
   nativeDialogs: 'Picker answers stubbed; real renderer, preload, IPC and file writes.', checks: [], knownFailures: [] };
-const archive = path.resolve(binary, '../../Resources/app.asar');
+const archive = path.resolve(binary, mac ? '../../Resources/app.asar' : '../resources/app.asar');
 report.appArchiveSha256 = createHash('sha256').update(await fs.readFile(archive)).digest('hex');
 let running;
 let lastPage;
 const sockets = new Set();
+
+// CDP modifier bits: Meta (Command) on macOS, Control elsewhere.
+const selectAll = mac ? 4 : 2;
 
 async function freePort() {
   const server = net.createServer();
@@ -106,7 +111,9 @@ async function launch() {
   const env = { ...process.env };
   delete env.VITE_DEV_SERVER_URL;
   delete env.ELECTRON_RUN_AS_NODE;
-  running = spawn(binary, [`--inspect-brk=127.0.0.1:${inspector}`, '--remote-debugging-address=127.0.0.1',
+  // Chromium refuses its sandbox as root (CI containers); only then run without it.
+  const sandbox = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
+  running = spawn(binary, [...sandbox, `--inspect-brk=127.0.0.1:${inspector}`, '--remote-debugging-address=127.0.0.1',
     `--remote-debugging-port=${renderer}`, `--user-data-dir=${profile}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
   running.stdout.on('data', (chunk) => { logs += chunk; });
@@ -182,8 +189,8 @@ async function replaceEditor(page, text) {
     input.focus();
     return document.activeElement === input;
   })()`));
-  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 4, windowsVirtualKeyCode: 65 });
-  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 4, windowsVirtualKeyCode: 65 });
+  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: selectAll, windowsVirtualKeyCode: 65 });
+  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: selectAll, windowsVirtualKeyCode: 65 });
   // Monaco's native EditContext treats CDP insertText as typed lines and applies
   // auto-indent. Dispatch a paste with its own data, without changing OS clipboard.
   await page.evaluate(`(() => {
@@ -206,10 +213,10 @@ try {
   await click(app.page, 'Save', '.app-menubar button');
   await until('confirmed save', () => app.page.evaluate(`document.querySelector('.file-notice')?.textContent.includes('Project saved.')`));
   const saved = JSON.parse(await fs.readFile(projectPath, 'utf8'));
-  assert.equal(saved.metadata.name, 'Packaged 주문 QA');
+  assert.equal(saved.project.name, 'Packaged 주문 QA');
   const [diagramId] = Object.keys(saved.diagrams);
-  assert.equal(saved.diagrams[diagramId].elements.length, 5);
-  assert.equal(saved.diagramTexts[diagramId].trim(), source.trim());
+  assert.equal(saved.diagrams[diagramId].model.elements.length, 5);
+  assert.equal(saved.diagrams[diagramId].text.trim(), source.trim());
   assert.equal(await app.page.evaluate('!!document.querySelector(".dirty-dot")'), false);
   report.checks.push('New project → new diagram → real Monaco text input → IPC save → exact draft on disk');
   await fs.writeFile(path.join(output, 'first-launch.log'), app.logs());
@@ -223,7 +230,6 @@ try {
   await until('resaved', () => app.page.evaluate(`document.querySelector('.file-notice')?.textContent.includes('Project saved.')`));
   const reopened = JSON.parse(await fs.readFile(projectPath, 'utf8'));
   assert.deepEqual(reopened.diagrams, saved.diagrams);
-  assert.deepEqual(reopened.diagramTexts, saved.diagramTexts);
   await click(app.page, 'Export SVG', '.app-menubar button');
   await until('SVG exists', async () => (await fs.readFile(svgPath, 'utf8')).includes('<svg'));
   assert.match(await fs.readFile(svgPath, 'utf8'), /OrderItem/);

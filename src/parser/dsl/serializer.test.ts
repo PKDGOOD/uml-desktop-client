@@ -1,11 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { serializeDSL } from './serializer';
-import { parseDSL, resetParser } from './peggyParser';
+import { parseDSL } from './peggyParser';
 import type { DiagramData, DiagramElement, Connector } from '../../types';
-
-beforeEach(() => {
-  resetParser();
-});
 
 // Helper to create a minimal DiagramData
 function makeDiagram(

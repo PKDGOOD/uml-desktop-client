@@ -1,0 +1,16 @@
+{
+  "date": "2026-11-28",
+  "electron": "45.5.0",
+  "platform": "linux 6.18.44-fc-v880 x64",
+  "command": "npm run pack (linux --dir) then xvfb-run -a npm run qa:packaged",
+  "nativeDialogs": "Picker answers stubbed; real renderer, preload, IPC and file writes.",
+  "appArchiveSha256": "4a691799b9a46ea2ccb98f6ce6fbfb6393342fbdd0e5b97d80b5d4d76d385a37",
+  "status": "passed",
+  "checks": [
+    "New project → new diagram → real Monaco text input → IPC save → exact draft on disk",
+    "New application process → real IPC open → resave semantic/draft equality → SVG file",
+    "Blocked browser download preserves dirty state",
+    "Clean browser project does not claim nonexistent unsaved edits"
+  ],
+  "knownFailures": []
+}
