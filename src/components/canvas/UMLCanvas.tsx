@@ -9,16 +9,18 @@ import { useCanvasControls } from './useCanvasControls';
 import { ElementRenderer } from './ElementRenderer';
 import { ConnectorRenderer } from './ConnectorRenderer';
 import { createCanvasConnector, createCanvasElement } from '../../engine/elementFactory';
-import { ClipboardManager } from '../../engine/clipboardManager';
-import { deletionPrompt, descendantsOf, withoutSelectedOwners } from '../../engine/containment';
+import { ClipboardManager, collectClipboardContent, cutToClipboard } from '../../engine/clipboardManager';
+import { deletionPrompt, withoutSelectedOwners } from '../../engine/containment';
 import { messageRows } from '../../parser/dsl/messageOrder';
 import type { CanvasTool, Position, Size, CanvasChange } from '../../types';
 
 export interface UMLCanvasProps {
   width: number;
   height: number;
-  /** Called when a canvas change occurs (for SyncEngine integration) */
-  onCanvasChange?: (change: CanvasChange) => void;
+  /** Called when a canvas change occurs (for SyncEngine integration); returning false means the app refused it. */
+  onCanvasChange?: (change: CanvasChange) => boolean | void;
+  /** Tells the user why a canvas action did nothing (for example a paste into another diagram kind). */
+  onNotice?: (message: string) => void;
   /** Asks before a container is deleted with its contents; true goes ahead. Defaults to the browser's confirm. */
   confirmDelete?: (question: string) => boolean;
   /** Called when an element is double-clicked (for Property Panel) */
@@ -37,6 +39,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
   width,
   height,
   onCanvasChange,
+  onNotice,
   confirmDelete,
   onElementDoubleClick,
   onSelectionChange,
@@ -188,45 +191,45 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       ...connectorIds.map((connectorId): CanvasChange => ({ type: 'connector-delete', connectorId })),
       ...elementIds.map((elementId): CanvasChange => ({ type: 'element-delete', elementId })),
     ];
-    if (changes.length > 0) onCanvasChange?.({ type: 'batch', changes });
+    if (changes.length > 0 && onCanvasChange?.({ type: 'batch', changes }) === false) return false;
     clearSelection();
     return true;
   }, [diagram, confirmDelete, onCanvasChange, clearSelection]);
 
+  /**
+   * Copy takes the selection with everything it owns and the connections among them (A05.11).
+   * Cut fills the clipboard only once the originals are gone: a canceled or refused delete keeps both.
+   */
   const copySelection = useCallback((cut = false) => {
     if (readOnly || !diagram) return;
-    // A container is copied or cut with everything it owns, so nothing that a cut deletes is lost to a paste.
-    const chosen = elements.filter((element) => selectedElementIds.has(element.id));
-    const ids = new Set(chosen.map((element) => element.id));
-    const selected = [...chosen, ...chosen.flatMap((element) => descendantsOf(diagram, element.id)).filter((below) => !ids.has(below.id) && ids.add(below.id))];
-    if (!selected.length) return;
-    clipboard.current.copy(selected, connectors.filter((connector) => ids.has(connector.sourceId) && ids.has(connector.targetId)));
+    const ids = [...selectedElementIds];
+    if (cut) {
+      if (!cutToClipboard(clipboard.current, diagram, ids, (chosen) => deleteItems(chosen, []))) return;
+    } else {
+      const content = collectClipboardContent(diagram, ids);
+      if (!content) return;
+      clipboard.current.store(content);
+    }
     setCopiedType(diagram.type);
     pasteOffset.current = 24;
-    if (cut) {
-      deleteItems(selected.map((element) => element.id), []);
-    }
-  }, [readOnly, diagram, elements, connectors, selectedElementIds, deleteItems]);
+  }, [readOnly, diagram, selectedElementIds, deleteItems]);
 
+  /** Pastes fresh copies as one undo step; content from another diagram kind is refused (A05.11). */
   const pasteSelection = useCallback(() => {
-    if (readOnly || !diagram || copiedType !== diagram.type || !clipboard.current.hasContent()) return;
-    const pasted = clipboard.current.paste({ x: -viewport.x / viewport.zoom + pasteOffset.current, y: -viewport.y / viewport.zoom + pasteOffset.current });
-    const names = new Set(elements.map((element) => element.properties.name));
-    for (const element of pasted.elements) {
-      const base = element.properties.name;
-      let name = base, suffix = 2;
-      while (names.has(name)) name = `${base}${suffix++}`;
-      element.properties.name = name;
-      names.add(name);
+    if (readOnly || !diagram) return;
+    const plan = clipboard.current.pasteInto(diagram, {
+      x: Math.round(-viewport.x / viewport.zoom + pasteOffset.current),
+      y: Math.round(-viewport.y / viewport.zoom + pasteOffset.current),
+    });
+    if (!plan.ok) {
+      if (plan.reason === 'diagram-type') onNotice?.(plan.message);
+      return;
     }
-    onCanvasChange?.({ type: 'batch', changes: [
-      ...pasted.elements.map((element): CanvasChange => ({ type: 'element-add', element })),
-      ...pasted.connectors.map((connector): CanvasChange => ({ type: 'connector-add', connector })),
-    ] });
+    if (onCanvasChange?.(plan.change) === false) return;
     pasteOffset.current += 24;
-    setSelectedElementIds(new Set(pasted.elements.map((element) => element.id)));
+    setSelectedElementIds(new Set(plan.elementIds));
     setSelectedConnectorIds(new Set());
-  }, [readOnly, diagram, copiedType, viewport, elements, onCanvasChange]);
+  }, [readOnly, diagram, viewport, onCanvasChange, onNotice]);
 
   const isTypingTarget = (target: EventTarget | null): boolean => {
     if (!(target instanceof HTMLElement)) return false;
@@ -241,7 +244,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
         if ((key === 'c' || key === 'x') && selectedElementIds.size) {
           event.preventDefault(); copySelection(key === 'x'); return;
         }
-        if (key === 'v' && copiedType === diagram?.type && clipboard.current.hasContent()) {
+        if (key === 'v' && clipboard.current.hasContent()) {
           event.preventDefault(); pasteSelection(); return;
         }
       }
@@ -577,7 +580,7 @@ export const UMLCanvas: React.FC<UMLCanvasProps> = ({
       <div className="canvas-controls">
         <button className="canvas-floating-button" disabled={readOnly || !selectedElementIds.size} onClick={() => copySelection()} title="Copy selected shapes (Cmd/Ctrl+C)">Copy</button>
         <button className="canvas-floating-button" disabled={readOnly || !selectedElementIds.size} onClick={() => copySelection(true)} title="Cut selected shapes (Cmd/Ctrl+X)">Cut</button>
-        <button className="canvas-floating-button" disabled={readOnly || copiedType !== diagram?.type} onClick={pasteSelection} title="Paste shapes (Cmd/Ctrl+V)">Paste</button>
+        <button className="canvas-floating-button" disabled={readOnly || copiedType !== diagram?.type} onClick={pasteSelection} title={copiedType && copiedType !== diagram?.type ? `Copied shapes belong to a ${copiedType} diagram` : 'Paste shapes (Cmd/Ctrl+V)'}>Paste</button>
         <button
           onClick={handleFitAll}
           className="canvas-floating-button"

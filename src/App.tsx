@@ -424,7 +424,8 @@ const App: React.FC = () => {
     return null;
   }, [refreshWorkspace]);
 
-  const handleCanvasChange = useCallback((change: CanvasChange) => { applyCanvasChange(change); }, [applyCanvasChange]);
+  const handleCanvasChange = useCallback((change: CanvasChange): boolean => applyCanvasChange(change) === null, [applyCanvasChange]);
+  const handleCanvasNotice = useCallback((text: string) => setFileNotice({ text, error: true }), []);
 
   const handleUndo = useCallback(() => {
     void (async () => {
@@ -691,6 +692,7 @@ const App: React.FC = () => {
                   readOnly={dslErrors.length > 0 || !activeDiagram}
                   activeTool={activeTool}
                   onCanvasChange={handleCanvasChange}
+                  onNotice={handleCanvasNotice}
                   onElementDoubleClick={(id) => { handleSelectionChange([id]); setPropertiesOpen(true); }}
                   onSelectionChange={handleSelectionChange}
                   restoreSelection={restoreSelection}
