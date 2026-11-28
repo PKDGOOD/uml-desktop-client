@@ -109,6 +109,9 @@ export class DocumentService {
     }
     this.newest.set(handle, ticket.sequence);
     return this.queue.run(filePath, async (): Promise<SaveOutcome> => {
+      // The handle may have been released, or its window reloaded or closed,
+      // while this request waited: a revoked request must not write.
+      this.handles.resolve(owner, handle);
       const latest = this.newest.get(handle) ?? ticket.sequence;
       if (latest !== ticket.sequence) return { status: 'superseded', newerSequence: latest, ...ticket };
       // A06.05: never write over a file someone else changed, deleted or replaced.

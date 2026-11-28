@@ -198,6 +198,28 @@ describe('A06.04 serialized saves with acknowledged revisions', () => {
     expect(await fs.readFile(file, 'utf8')).toBe('new');
   });
 
+  it('a queued save is refused if its handle is revoked while it waits', async () => {
+    const writer = gatedWriter();
+    const { file, gated, handle } = await openWith(writer.write);
+    const first = gated.save(WINDOW, handle, 'v1', { sequence: 1, revision: 1 });
+    const running = await writer.gate(0);
+    const second = gated.save(WINDOW, handle, 'v2', { sequence: 2, revision: 2 });
+    gated.forget(WINDOW);
+    running.open();
+    await first;
+    await expect(second).rejects.toBeInstanceOf(IpcRefusal);
+    expect(writer.started).toEqual(['v1']);
+    expect(await fs.readFile(file, 'utf8')).toBe('v1');
+  });
+
+  it('a save revoked before its queued turn writes nothing', async () => {
+    const { file, gated, handle } = await openWith(plainWrite);
+    const pending = gated.save(WINDOW, handle, 'late', { sequence: 1, revision: 1 });
+    gated.release(WINDOW, handle);
+    await expect(pending).rejects.toBeInstanceOf(IpcRefusal);
+    expect(await fs.readFile(file, 'utf8')).toBe('v0');
+  });
+
   it('a failed write is reported and does not block the next one', async () => {
     const writer = gatedWriter();
     const { file, gated, handle } = await openWith(writer.write);
