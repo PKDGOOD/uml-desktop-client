@@ -69,3 +69,20 @@ Filled in by A10.02–A10.04 below; A10.05 re-audits the integrated graph.
 - 0.58.0 stops loading remote images in rendered markdown by default. We render no remote images, so nothing changes for us, and it narrows what crafted text could make the editor fetch.
 - Smoke: the Linux package passed `qa:packaged` (real Monaco input, save, reopen). In the browser build, the editor worker loaded from the local bundle and a Korean composition sequence (ㅈ → 주문) committed once, with no page or console errors. A real OS input method was not used. Evidence: [monaco-editor-smoke.json](evidence/2026-11-28/monaco-editor-smoke.json).
 - Audit after this step: 28 packages (1 critical, 17 high, 9 moderate, 1 low); none in the Monaco family.
+
+### A10.04 Packaging and build chain
+
+- Upgraded within their current majors, with no forced or major upgrades: `electron-builder` 26.8.1 → **26.18.0**, `vite` 8.0.8 → **8.4.0**, `vitest` 4.1.3 → **4.1.12**, `esbuild` 0.28.0 → **0.28.2**. The lockfile refresh moved `tar`, `tmp`, `@xmldom/xmldom`, `js-yaml`, `form-data`, `ip-address`, `builder-util-runtime`, `node-gyp`, `cacache`, `glob`, `brace-expansion`, `postcss`, `nanoid` and `source-map-js` to fixed versions. Dependabot #13 (vite 8.3.3) is superseded; #10 (vitest 5) is a major upgrade and stays a separate decision.
+- A clean `npm ci`, `npm run check`, `notices:check`, `build:app`, `parser:check` and `npm run pack` all pass, and the Linux package passed `qa:packaged` again.
+- Audit after this step: **6 moderate, no high or critical** ([audit-after.json](evidence/2026-11-28/audit-after.json)). `npm audit --audit-level=high`, which the weekly dependency-audit workflow runs, now passes.
+
+Remaining findings, all one chain:
+
+| Package | Severity | Reachable path | Disposition |
+| --- | --- | --- | --- |
+| `minimatch` 9.0.9 under `@electron/universal` 2.0.3, and the packages that report it: `@electron/universal`, `app-builder-lib`, `dmg-builder`, `electron-builder`, `electron-builder-squirrel-windows` | moderate | Pattern-matching denial of service (GHSA-g3hv-75wg-m249) when matching attacker-chosen glob patterns. `app-builder-lib` 26.18.0 pins `@electron/universal` 2.0.3 exactly; it runs only when merging x64 and arm64 builds into a universal macOS app, which this project does not build, and the patterns come from the packager, not from users. | **Accepted, not reachable.** npm's suggested fix is a downgrade to `electron-builder` 25.1.0, and forcing `minimatch` 11 into `@electron/universal` with an override would be a blind upgrade. Revisit when `electron-builder` updates `@electron/universal`, or at the next review date. |
+
+Notes for later tasks, not findings:
+
+- Vite 8.4 warns that `vite.config.ts` and `build/peggyGrammar.ts` are ESM loaded as CommonJS, which a future major's native config loader will not support. Moving the package to `"type": "module"` (or the configs to `.mts`) is a separate change.
+- The Electron main/preload build prints `Invalid output options … "freeze"`, from `vite-plugin-electron` 0.29 passing a Rollup option the bundler no longer accepts. It appeared before these upgrades and does not change the output.
