@@ -14,6 +14,7 @@ import { PendingFormDialog } from './components/properties/PendingFormDialog';
 import { resolvePending, type PendingChoice, type PendingFormGuard } from './components/properties/pendingForm';
 import { Toolbar } from './components/toolbar/Toolbar';
 import { UMLCanvas } from './components/canvas/UMLCanvas';
+import { inspectorTarget } from './engine/selection';
 import { DSLEditor } from './components/editor/DSLEditor';
 import { parentCandidates } from './engine/containment';
 import { ProjectSession } from './engine/projectSession';
@@ -469,10 +470,11 @@ const App: React.FC = () => {
   const selectedIdRef = useRef<{ element: string | null; connector: string | null }>({ element: null, connector: null });
   selectedIdRef.current = { element: selectedElement?.id ?? null, connector: selectedConnectorId };
   const handleSelectionChange = useCallback((ids: string[], connectorIds: string[] = []) => {
-    const next = ids.length === 1
-      ? useDiagramStore.getState().diagram?.elements.find((element) => element.id === ids[0]) ?? null
-      : null;
-    const nextConnector = ids.length === 0 && connectorIds.length === 1 ? connectorIds[0] : null;
+    // The inspector follows exactly one selected object of the diagram on screen (A05.14).
+    const target = inspectorTarget({ elements: new Set(ids), connectors: new Set(connectorIds) });
+    const current = useDiagramStore.getState().diagram;
+    const next = target?.kind === 'element' ? current?.elements.find((element) => element.id === target.id) ?? null : null;
+    const nextConnector = target?.kind === 'connector' && current?.connectors.some((connector) => connector.id === target.id) ? target.id : null;
     const previous = selectedIdRef.current;
     const show = () => { setSelectedElement(next); setSelectedConnectorId(nextConnector); };
     if (((next?.id ?? null) === previous.element && nextConnector === previous.connector) || !formGuardRef.current?.isDirty()) {
