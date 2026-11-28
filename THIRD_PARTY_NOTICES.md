@@ -890,7 +890,7 @@ MIT License
     SOFTWARE
 ```
 
-## konva@10.2.3
+## konva@10.11.0
 
 Declared license: MIT
 
