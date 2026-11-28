@@ -166,6 +166,8 @@ export class ClipboardManager {
         .filter(isMessage)
         .sort((a, b) => (a.messageOrder ?? Infinity) - (b.messageOrder ?? Infinity));
       for (const message of messages) message.messageOrder = ++next;
+      // Added one by one, each message is placed by its order, so they must arrive in that order.
+      pasted.connectors.sort((a, b) => (a.messageOrder ?? Infinity) - (b.messageOrder ?? Infinity));
     }
 
     return {

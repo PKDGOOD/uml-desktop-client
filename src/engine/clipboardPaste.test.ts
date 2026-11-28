@@ -118,6 +118,27 @@ describe('A05.11 copy, cut and paste', () => {
     expect(state.text).toMatch(/A2 -> B2 : first\(\)\nA2 ->> B2 : second\(\)/);
   });
 
+  it('keeps the display order of messages that were reordered before copying', () => {
+    const { state, find, apply } = setup(SEQUENCE.replace('A ->> B : second()\n', 'A ->> B : second()\nB -> A : third()\n'));
+    const third = state.diagram!.connectors.find((c) => c.label === 'third()')!;
+    const second = state.diagram!.connectors.find((c) => c.label === 'second()')!;
+    // Display order now runs against storage order: third, second, first.
+    expect(apply({ type: 'connector-update', connectorId: third.id, changes: { messageOrder: 1 } })).toBe(true);
+    expect(apply({ type: 'connector-update', connectorId: second.id, changes: { messageOrder: 2 } })).toBe(true);
+    const clipboard = new ClipboardManager();
+    clipboard.store(collectClipboardContent(state.diagram!, [find('A').id, find('B').id])!);
+    const plan = clipboard.pasteInto(state.diagram!, { x: 500, y: 40 });
+    if (!plan.ok) throw new Error(plan.message);
+    expect(apply(plan.change)).toBe(true);
+    const pasted = new Set(plan.connectorIds);
+    const order = (copies: boolean) => state.diagram!.connectors
+      .filter((c) => pasted.has(c.id) === copies)
+      .sort((a, b) => a.messageOrder! - b.messageOrder!)
+      .map((c) => c.label);
+    expect(order(false)).toEqual(['third()', 'second()', 'first()']);
+    expect(order(true)).toEqual(['third()', 'second()', 'first()']);
+  });
+
   it('keeps the originals and the previous clipboard when a cut is canceled or refused', () => {
     const { state, find, apply } = setup(STATE);
     const clipboard = new ClipboardManager();
