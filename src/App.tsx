@@ -52,7 +52,8 @@ interface DocumentRef {
 /** The main process's answer to one save (A06.04): it names the exact request. */
 type SaveOutcome =
   | { status: 'saved'; sequence: number; revision: number }
-  | { status: 'superseded'; newerSequence: number; sequence: number; revision: number };
+  | { status: 'superseded'; newerSequence: number; sequence: number; revision: number }
+  | { status: 'conflict'; change: 'modified' | 'deleted' | 'replaced'; sequence: number; revision: number };
 
 interface ElectronAPI {
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean>;
@@ -301,6 +302,22 @@ const App: React.FC = () => {
           projectDocumentRef.current = { handle: saved.handle, name: saved.name };
           setProjectDocument(projectDocumentRef.current);
           outcome = saved.saved;
+        }
+        if (outcome.status === 'conflict') {
+          // A06.05: the file is not the one this project was opened from or last saved
+          // to. Nothing was written; the next Save asks where to keep this version.
+          // (Reload/overwrite choices are A07.05.)
+          if (projectDocumentRef.current?.handle === current?.handle) {
+            releaseDocument(projectDocumentRef.current);
+            projectDocumentRef.current = null;
+            setProjectDocument(null);
+          }
+          const how = { modified: 'changed', deleted: 'deleted', replaced: 'replaced' }[outcome.change];
+          setFileNotice({
+            text: `The project file was ${how} outside UML Studio since it was opened or last saved, so it was not overwritten. Your changes are unsaved: Save again to choose where to keep them.`,
+            error: true,
+          });
+          return;
         }
         // Only an acknowledgment of exactly this request marks its revision saved.
         if (outcome.status !== 'saved' || outcome.sequence !== sequence || outcome.revision !== snapshot.revision) {

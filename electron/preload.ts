@@ -8,7 +8,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 interface DocumentRef { handle: string; name: string }
 type SaveOutcome =
   | { status: 'saved'; sequence: number; revision: number }
-  | { status: 'superseded'; newerSequence: number; sequence: number; revision: number };
+  | { status: 'superseded'; newerSequence: number; sequence: number; revision: number }
+  | { status: 'conflict'; change: 'modified' | 'deleted' | 'replaced'; sequence: number; revision: number };
 
 contextBridge.exposeInMainWorld('electronAPI', {
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean> {

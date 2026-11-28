@@ -38,8 +38,15 @@ const WINDOWS_RENAME_RETRY = ['EPERM', 'EACCES', 'EBUSY'];
 const DEFAULT_RETRY_DELAYS = [10, 50, 100, 250, 500];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Replace a file only after its complete contents have been written and flushed. */
-export async function atomicWrite(filePath: string, data: string | Buffer, options: AtomicWriteOptions = {}): Promise<void> {
+/**
+ * Replace a file only after its complete contents have been written and flushed.
+ * Returns the identity of the written file (a rename keeps device and inode),
+ * taken from the temporary file before the rename, so no other file can be
+ * measured by mistake (A06.05).
+ */
+export async function atomicWrite(
+  filePath: string, data: string | Buffer, options: AtomicWriteOptions = {},
+): Promise<{ dev: bigint; ino: bigint }> {
   const fs = options.fs ?? nodeFs;
   const platform = options.platform ?? process.platform;
   const temporary = `${filePath}.${randomUUID()}.tmp`;
@@ -53,11 +60,14 @@ export async function atomicWrite(filePath: string, data: string | Buffer, optio
   }
 
   let renamed = false;
+  let identity: { dev: bigint; ino: bigint };
   try {
     const handle = await fs.open(temporary, 'wx', mode);
     try {
       await handle.writeFile(data);
       await handle.sync();
+      const stats = await handle.stat({ bigint: true });
+      identity = { dev: stats.dev, ino: stats.ino };
     } finally {
       await handle.close();
     }
@@ -67,6 +77,7 @@ export async function atomicWrite(filePath: string, data: string | Buffer, optio
     if (!renamed) await fs.rm(temporary, { force: true }).catch(() => {});
   }
   await syncDirectory(fs, path.dirname(filePath), platform);
+  return identity;
 }
 
 async function renameWithRetry(

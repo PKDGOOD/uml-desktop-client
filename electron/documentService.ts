@@ -1,6 +1,6 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWrite } from './atomicWrite';
+import { externalChange, fingerprintOf, readWithFingerprint, type ExternalChange, type FileFingerprint } from './fileFingerprint';
 import { DocumentHandles } from './documentHandles';
 import { IPC_LIMITS } from './ipcLimits';
 import { WriteQueue } from './writeQueue';
@@ -43,14 +43,25 @@ export interface SaveTicket {
  * `saved`: exactly this ticket's data is now the file. `superseded`: a newer
  * save of the same document was requested first or while this one waited, so
  * this older data was not written (the newer request carries newer data).
+ * `conflict`: the file on disk is not the one this app last read or wrote
+ * (A06.05), so nothing was written.
  */
 export type SaveOutcome =
   | ({ status: 'saved' } & SaveTicket)
-  | ({ status: 'superseded'; newerSequence: number } & SaveTicket);
+  | ({ status: 'superseded'; newerSequence: number } & SaveTicket)
+  | ({ status: 'conflict'; change: ExternalChange } & SaveTicket);
+
+/** Replaces a file and returns the fingerprint of what it wrote. */
+export type DocumentWriter = (filePath: string, data: string) => Promise<FileFingerprint>;
+
+export const atomicDocumentWriter: DocumentWriter = async (filePath, data) =>
+  fingerprintOf(await atomicWrite(filePath, data), data);
 
 export class DocumentService {
   /** Highest save sequence requested per handle. */
   private readonly newest = new Map<string, number>();
+  /** What each handle's file held when this app last read or wrote it (A06.05). */
+  private readonly fingerprints = new Map<string, FileFingerprint>();
   private readonly queue = new WriteQueue();
 
   constructor(
@@ -59,17 +70,18 @@ export class DocumentService {
     /** Called with an approved path after a successful open or save (recent projects). */
     private readonly remember: (filePath: string) => void = () => {},
     /** Replaces a file's contents; tests delay or fail it. */
-    private readonly write: (filePath: string, data: string) => Promise<void> = atomicWrite,
+    private readonly write: DocumentWriter = atomicDocumentWriter,
   ) {}
 
   async open(owner: number): Promise<OpenedDocument | null> {
     const filePath = await this.dialogs.chooseOpen(owner);
     if (!filePath) return null;
-    const { size } = await fs.stat(filePath);
-    if (size > IPC_LIMITS.projectBytes) throw new Error('File is larger than 16 MiB');
-    const content = await fs.readFile(filePath, 'utf-8');
+    const read = await readWithFingerprint(filePath, IPC_LIMITS.projectBytes);
+    if (!read) throw new Error('The file no longer exists');
+    if (!read.content) throw new Error('File is larger than 16 MiB');
     const ref = this.issue(owner, filePath);
-    return { ...ref, content };
+    this.fingerprints.set(ref.handle, read.fingerprint);
+    return { ...ref, content: read.content.toString('utf8') };
   }
 
   async saveAs(
@@ -77,9 +89,10 @@ export class DocumentService {
   ): Promise<(DocumentRef & { saved: SaveOutcome }) | null> {
     const filePath = await this.dialogs.chooseSave(owner, suggestedName);
     if (!filePath) return null;
-    await this.queue.run(filePath, () => this.write(filePath, data));
+    const written = await this.queue.run(filePath, () => this.write(filePath, data));
     const ref = this.issue(owner, filePath);
     this.newest.set(ref.handle, ticket.sequence);
+    this.fingerprints.set(ref.handle, written);
     return { ...ref, saved: { status: 'saved', ...ticket } };
   }
 
@@ -98,7 +111,14 @@ export class DocumentService {
     return this.queue.run(filePath, async (): Promise<SaveOutcome> => {
       const latest = this.newest.get(handle) ?? ticket.sequence;
       if (latest !== ticket.sequence) return { status: 'superseded', newerSequence: latest, ...ticket };
-      await this.write(filePath, data);
+      // A06.05: never write over a file someone else changed, deleted or replaced.
+      const expected = this.fingerprints.get(handle);
+      if (expected) {
+        const current = await readWithFingerprint(filePath, IPC_LIMITS.projectBytes);
+        const change = externalChange(expected, current?.fingerprint ?? null);
+        if (change) return { status: 'conflict', change, ...ticket };
+      }
+      this.fingerprints.set(handle, await this.write(filePath, data));
       this.remember(filePath);
       return { status: 'saved', ...ticket };
     });
@@ -106,13 +126,18 @@ export class DocumentService {
 
   release(owner: number, handle: string): void {
     this.handles.release(owner, handle);
-    if (!this.handles.has(handle)) this.newest.delete(handle);
+    this.dropStale();
   }
 
   /** The window closed, reloaded or navigated: its handles are stale. */
   forget(owner: number): void {
     this.handles.releaseAll(owner);
+    this.dropStale();
+  }
+
+  private dropStale(): void {
     for (const handle of this.newest.keys()) if (!this.handles.has(handle)) this.newest.delete(handle);
+    for (const handle of this.fingerprints.keys()) if (!this.handles.has(handle)) this.fingerprints.delete(handle);
   }
 
   private issue(owner: number, filePath: string): DocumentRef {
