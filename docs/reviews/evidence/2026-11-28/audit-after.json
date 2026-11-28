@@ -1,0 +1,115 @@
+{
+  "tool": "npm 11.19.1 audit (includes dev dependencies)",
+  "node": "v24.22.3",
+  "totals": {
+    "info": 0,
+    "low": 0,
+    "moderate": 6,
+    "high": 0,
+    "critical": 0,
+    "total": 6
+  },
+  "packages": [
+    {
+      "name": "@electron/universal",
+      "severity": "moderate",
+      "direct": false,
+      "range": "1.5.0 || 2.0.0 - 3.0.3",
+      "installed": [
+        "2.0.3"
+      ],
+      "advisories": [],
+      "via": [
+        "minimatch"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "app-builder-lib",
+      "severity": "moderate",
+      "direct": false,
+      "range": ">=24.13.4-alpha.0",
+      "installed": [
+        "26.18.0"
+      ],
+      "advisories": [],
+      "via": [
+        "@electron/universal",
+        "dmg-builder",
+        "electron-builder-squirrel-windows",
+        "minimatch"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "dmg-builder",
+      "severity": "moderate",
+      "direct": false,
+      "range": "24.13.4-alpha.0 - 25.0.6 || >=25.1.2",
+      "installed": [
+        "26.18.0"
+      ],
+      "advisories": [],
+      "via": [
+        "app-builder-lib"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "electron-builder",
+      "severity": "moderate",
+      "direct": true,
+      "range": "19.25.0 || 24.13.4-alpha.0 - 25.0.6 || >=25.1.2",
+      "installed": [
+        "26.18.0"
+      ],
+      "advisories": [],
+      "via": [
+        "app-builder-lib",
+        "dmg-builder"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "electron-builder-squirrel-windows",
+      "severity": "moderate",
+      "direct": false,
+      "range": "24.13.4-alpha.0 - 25.0.6 || >=25.1.2",
+      "installed": [
+        "26.18.0"
+      ],
+      "advisories": [],
+      "via": [
+        "app-builder-lib"
+      ],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    },
+    {
+      "name": "minimatch",
+      "severity": "moderate",
+      "direct": false,
+      "range": "7.0.0 - 11.0.0",
+      "installed": [
+        "9.0.9",
+        "10.2.6"
+      ],
+      "advisories": [
+        "GHSA-g3hv-75wg-m249"
+      ],
+      "via": [],
+      "reachesThrough": [
+        "electron-builder"
+      ]
+    }
+  ]
+}

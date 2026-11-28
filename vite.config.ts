@@ -3,11 +3,13 @@ import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron';
 import renderer from 'vite-plugin-electron-renderer';
 import path from 'path';
+import { peggyGrammar } from './build/peggyGrammar';
 
 export default defineConfig(({ mode }) => ({
   // Packaged Electron pages load from file://, so assets must be relative.
   base: './',
   plugins: [
+    peggyGrammar(__dirname),
     react(),
     mode !== 'browser' && electron([
       {

@@ -1,0 +1,20 @@
+{
+  "date": "2026-11-28",
+  "monacoEditor": "0.58.0",
+  "dompurify": "3.4.17",
+  "packaged": {
+    "electron": "45.5.0",
+    "platform": "linux x64 (Xvfb)",
+    "command": "npm run pack (linux --dir) then xvfb-run -a npm run qa:packaged",
+    "status": "passed",
+    "editorCheck": "Real Monaco text input (paste of the five-element class fixture) parsed, saved over IPC and reopened with equal text"
+  },
+  "browserBuild": {
+    "browser": "Playwright Chromium, vite build --mode browser + vite preview on 127.0.0.1",
+    "workerLoaded": "assets/editor.worker-*.js from the local bundle (no CDN)",
+    "ime": "CDP Input.imeSetComposition ㅈ → 주 → 줌 → 주무 → 주문, then commit; the line reads `class 주문 {` (committed once, no leftover composition text)",
+    "pageErrors": 0,
+    "consoleErrors": 0
+  },
+  "notCovered": "A real OS input method; the CDP composition events stand in for it."
+}

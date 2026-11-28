@@ -7,7 +7,7 @@ src/
   App.tsx                 Workspace composition and file actions
   components/             React canvas, editor, properties, project tree, tabs
   engine/                 Sessions, synchronization, undo, export, snapshots
-  parser/dsl/             Canonical grammar, Peggy parser, serializer
+  parser/dsl/             Canonical grammar, build-time generated parser, serializer
   parser/project/         Project JSON parser and serializer
   store/                  Zustand UI state
   types/                  Shared models and command types
@@ -28,7 +28,7 @@ Tests are colocated with source as `*.test.ts`.
 - Text → `parseDSL` → model → canvas
 - Canvas/property command → `CanvasChange` → model → `serializeDSL` → text
 - Public DSL API: `src/parser/dsl/index.ts`
-- Grammar source: `src/parser/dsl/uml.pegjs`, imported with `?raw`; do not duplicate it
+- Grammar source: `src/parser/dsl/uml.pegjs`; `build/peggyGrammar.ts` compiles it to an ES module when Vite or Vitest builds, so the app ships only the generated parser (no Peggy, no grammar text). Do not duplicate it
 - Persisted structure: `ProjectData`, including text drafts in `diagramTexts`
 
 The current representation is not lossless. Read [known limitations](known-limitations.md) before changing the model or describing supported semantics.

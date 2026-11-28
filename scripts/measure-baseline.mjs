@@ -1,5 +1,6 @@
 // A01.10: headless reference measurements; not UI or disk-durability evidence.
 import { build } from 'esbuild';
+import peggy from 'peggy';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,9 +48,14 @@ console.log(JSON.stringify(result,null,2));
 const bundle = await build({
   stdin: { contents: entry, resolveDir: root, sourcefile: 'baseline-entry.ts', loader: 'ts' },
   absWorkingDir: root, bundle: true, platform: 'node', format: 'cjs', write: false,
-  plugins: [{ name: 'canonical-grammar-as-text', setup(builder) {
-    builder.onResolve({ filter: /\.pegjs\?raw$/ }, (args) => ({ path: path.resolve(args.resolveDir, args.path.slice(0, -4)), namespace: 'grammar' }));
-    builder.onLoad({ filter: /.*/, namespace: 'grammar' }, async (args) => ({ contents: await fs.readFile(args.path, 'utf8'), loader: 'text' }));
+  // Compile the grammar the way build/peggyGrammar.ts does for Vite (A09.01).
+  plugins: [{ name: 'canonical-grammar', setup(builder) {
+    builder.onLoad({ filter: /\.pegjs$/ }, async (args) => ({
+      contents: peggy.generate(await fs.readFile(args.path, 'utf8'), {
+        output: 'source', format: 'es', grammarSource: path.relative(root, args.path).split(path.sep).join('/'),
+      }),
+      loader: 'js',
+    }));
   } }],
 });
 const script = path.join(output, 'measurement.cjs');

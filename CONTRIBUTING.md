@@ -31,7 +31,7 @@ Keep the lockfile. Do not commit build output, personal projects, credentials, o
 ## Design constraints
 
 - Read [architecture](docs/architecture.md). `ProjectSession` owns drafts and diagram histories; UI state is not a replacement for the domain model.
-- `src/parser/dsl/uml.pegjs` is the only grammar source. Do not add a generated grammar-string copy.
+- `src/parser/dsl/uml.pegjs` is the only grammar source. It is compiled at build time by `build/peggyGrammar.ts`; do not commit generated parser output or a grammar-string copy, and do not call `peggy.generate` in app code.
 - Model changes must preserve information through GUI → DSL → model and save → open. Add a failing reproduction before fixing a regression.
 - File-format changes need explicit version handling, migrations, and original-file preservation on failure.
 - Treat IPC and imported project files as trust boundaries. TypeScript types do not validate untrusted input.
