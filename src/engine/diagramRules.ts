@@ -277,6 +277,16 @@ function endRule(diagramType: DiagramType, type: ConnectorType): EndCheck {
   }
 }
 
+/**
+ * Why a `type` connection from `source` to `target` is not allowed in a `diagramType`
+ * diagram, or null when it is. The same check the rules run on a whole diagram (A05.12).
+ */
+export function connectorEndProblem(diagramType: DiagramType, type: ConnectorType, source: DiagramElement, target: DiagramElement): string | null {
+  if (!CONNECTOR_TYPES[diagramType].includes(type)) return `a ${diagramType} diagram has no ${type} connection`;
+  if (source.id === target.id) return 'self-links are not supported';
+  return endRule(diagramType, type)(source, target) || null;
+}
+
 export function validateDiagramConnections(diagram: DiagramData): DiagramRuleError[] {
   const errors: DiagramRuleError[] = [];
   const allowedElements = ELEMENT_TYPES[diagram.type];

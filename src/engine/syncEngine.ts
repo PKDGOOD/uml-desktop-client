@@ -223,8 +223,39 @@ export class SyncEngine {
       const oldText = this.currentText;
 
       let reparentFault: string | null = null;
+      // A command may only name objects of this diagram as the batch has left it (A05.14), so a stale
+      // selection or one from another diagram cannot change anything. A delete may name something an
+      // earlier delete of the same batch already took along.
+      let staleFault: string | null = null;
+      const known = new Set([...oldDiagram.elements.map(e => e.id), ...oldDiagram.connectors.map(c => c.id)]);
+      const stale = (d: DiagramData, ch: CanvasChange): string | null => {
+        const hasElement = (id: string) => d.elements.some(e => e.id === id);
+        const hasConnector = (id: string) => d.connectors.some(c => c.id === id);
+        switch (ch.type) {
+          case 'element-add':
+            return hasElement(ch.element.id) || hasConnector(ch.element.id) ? `Element ${ch.element.id} is already in this diagram` : null;
+          case 'connector-add':
+            if (hasElement(ch.connector.id) || hasConnector(ch.connector.id)) return `Connector ${ch.connector.id} is already in this diagram`;
+            return hasElement(ch.connector.sourceId) && hasElement(ch.connector.targetId) ? null : `Connector ${ch.connector.id} ends on an element that is not in this diagram`;
+          case 'element-delete':
+            return hasElement(ch.elementId) || known.has(ch.elementId) ? null : `Element ${ch.elementId} is not in this diagram`;
+          case 'connector-delete':
+            return hasConnector(ch.connectorId) || known.has(ch.connectorId) ? null : `Connector ${ch.connectorId} is not in this diagram`;
+          case 'element-move': case 'element-resize': case 'element-reparent': case 'element-update':
+            return hasElement(ch.elementId) ? null : `Element ${ch.elementId} is not in this diagram`;
+          case 'connector-update': case 'connector-waypoint':
+            return hasConnector(ch.connectorId) ? null : `Connector ${ch.connectorId} is not in this diagram`;
+          default:
+            return null;
+        }
+      };
 
       const applyChange = (diagram: DiagramData, ch: CanvasChange): DiagramData => {
+        if (ch.type !== 'batch') {
+          staleFault ??= stale(diagram, ch);
+          if (ch.type === 'element-add') known.add(ch.element.id);
+          if (ch.type === 'connector-add') known.add(ch.connector.id);
+        }
         const d = deepClone(diagram);
         switch (ch.type) {
           case 'batch':
@@ -302,6 +333,7 @@ export class SyncEngine {
       };
 
       const newDiagram = applyChange(this.currentDiagram, change);
+      if (staleFault) return refuse('rules', [{ message: staleFault, path: 'elements' }]);
       reparentFault ??= change.type === 'element-reparent' || change.type === 'element-move' || change.type === 'element-resize' || change.type === 'batch' ? coordinateProblem(newDiagram, oldDiagram) : null;
       if (reparentFault) return refuse('rules', [{ message: reparentFault, path: 'elements' }]);
       renumberMessages(newDiagram);
