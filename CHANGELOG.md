@@ -28,6 +28,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Update Electron from 41.2.0 to 45.5.0, which fixes the Electron security advisories reported against 41.x.
 - Update the Monaco editor from 0.55.1 to 0.58.0, which bundles a DOMPurify release without the reported sanitizer bypasses.
 - Update electron-builder, Vite, Vitest and esbuild within their current major versions; the dependency audit no longer reports high or critical findings.
+- Update Konva to 10.11.0, @vitejs/plugin-react to 6.3.0, Vitest to 5.1.2 and actions/setup-node to 7.1.0.
 
 ### Known issues
 - Class associations, aggregations and compositions show From and To multiplicity fields in the connection form; invalid ranges are refused before anything changes.
