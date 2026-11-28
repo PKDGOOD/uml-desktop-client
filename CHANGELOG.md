@@ -26,6 +26,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - When a file's stored text and diagram disagree, Open asks which to keep for each diagram instead of picking one; the project opens unsaved.
 - Compile the DSL parser from the grammar at build time; the app no longer ships Peggy or generates a parser at startup.
 - Update Electron from 41.2.0 to 45.5.0, which fixes the Electron security advisories reported against 41.x.
+- Update the Monaco editor from 0.55.1 to 0.58.0, which bundles a DOMPurify release without the reported sanitizer bypasses.
 
 ### Known issues
 - Class associations, aggregations and compositions show From and To multiplicity fields in the connection form; invalid ranges are refused before anything changes.

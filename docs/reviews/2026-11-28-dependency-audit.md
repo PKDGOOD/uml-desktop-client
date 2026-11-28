@@ -61,3 +61,11 @@ Filled in by A10.02–A10.04 below; A10.05 re-audits the integrated graph.
 - Smoke: a Linux package built with `npm run pack` passed `qa:packaged` under Xvfb (startup, real Monaco input, preload/IPC save, a second process opening and resaving with equal model and text, SVG export, blocked browser download). The same harness passed on Electron 41.2.0 first, so the comparison is like for like. Native picker answers are stubbed, as before; native-dialog usability and macOS packaging still need a run on a Mac. Evidence: [packaged-smoke-linux-electron.json](evidence/2026-11-28/packaged-smoke-linux-electron.json).
 - The harness itself had fallen behind: it was macOS-only and still read the schema-1 file layout. It now accepts Linux builds (Control instead of Command for select-all, `--no-sandbox` only when running as root) and reads the schema-2 `project`/`diagrams[id].model`/`diagrams[id].text` layout.
 - Audit after this step: 30 packages (1 critical, 17 high, 11 moderate, 1 low); none in the Electron family.
+
+### A10.03 Monaco editor and DOMPurify
+
+- `monaco-editor` 0.55.1 → **0.58.0**, which bundles DOMPurify **3.4.17**, outside every DOMPurify advisory (the last ends at 3.4.16). `@monaco-editor/react` stays at 4.7.0 (it accepts any `monaco-editor` below 1.0).
+- 0.56.0 reorganized the ESM entry points, so the editor now imports `monaco-editor/editor` (API), `monaco-editor/features/register.all` (the built-in editor features, which `edcore.main.js` used to load) and `monaco-editor/editor/editor.worker?worker`. Languages are still left out; our DSL registers its own.
+- 0.58.0 stops loading remote images in rendered markdown by default. We render no remote images, so nothing changes for us, and it narrows what crafted text could make the editor fetch.
+- Smoke: the Linux package passed `qa:packaged` (real Monaco input, save, reopen). In the browser build, the editor worker loaded from the local bundle and a Korean composition sequence (ㅈ → 주문) committed once, with no page or console errors. A real OS input method was not used. Evidence: [monaco-editor-smoke.json](evidence/2026-11-28/monaco-editor-smoke.json).
+- Audit after this step: 28 packages (1 critical, 17 high, 9 moderate, 1 low); none in the Monaco family.
