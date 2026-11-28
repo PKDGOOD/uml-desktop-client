@@ -53,3 +53,11 @@ Nothing here ships. The packager runs on maintainer and CI machines and reads on
 ## Results
 
 Filled in by A10.02–A10.04 below; A10.05 re-audits the integrated graph.
+
+### A10.02 Electron runtime
+
+- `electron` 41.2.0 → **45.5.0**, the current stable major (supported majors at this date: 43, 44, 45). Every Electron advisory ends below 42.11.16, so all 26 are resolved. Electron 45 no longer installs `extract-zip`, so that row is resolved too. Dependabot #11 (44.5.1) is superseded.
+- No source change was needed: `electron/` typechecks against the new types, and the app still uses context isolation, no Node integration, `loadFile` and the preload bridge.
+- Smoke: a Linux package built with `npm run pack` passed `qa:packaged` under Xvfb (startup, real Monaco input, preload/IPC save, a second process opening and resaving with equal model and text, SVG export, blocked browser download). The same harness passed on Electron 41.2.0 first, so the comparison is like for like. Native picker answers are stubbed, as before; native-dialog usability and macOS packaging still need a run on a Mac. Evidence: [packaged-smoke-linux-electron.json](evidence/2026-11-28/packaged-smoke-linux-electron.json).
+- The harness itself had fallen behind: it was macOS-only and still read the schema-1 file layout. It now accepts Linux builds (Control instead of Command for select-all, `--no-sandbox` only when running as root) and reads the schema-2 `project`/`diagrams[id].model`/`diagrams[id].text` layout.
+- Audit after this step: 30 packages (1 critical, 17 high, 11 moderate, 1 low); none in the Electron family.

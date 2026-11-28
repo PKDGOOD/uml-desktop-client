@@ -758,7 +758,7 @@ Exhibit B - “Incompatible With Secondary Licenses” Notice
       the Mozilla Public License, v. 2.0.
 ```
 
-## electron@41.2.0
+## electron@45.5.0
 
 Declared license: MIT
 

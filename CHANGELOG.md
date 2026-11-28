@@ -25,6 +25,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Check names, members, multiplicity, labels and connector ends against the five diagram kinds when opening a file, after each text edit and before each canvas change. A draft that breaks a rule stays as typed and is reported on its line; the diagram keeps its last valid model.
 - When a file's stored text and diagram disagree, Open asks which to keep for each diagram instead of picking one; the project opens unsaved.
 - Compile the DSL parser from the grammar at build time; the app no longer ships Peggy or generates a parser at startup.
+- Update Electron from 41.2.0 to 45.5.0, which fixes the Electron security advisories reported against 41.x.
 
 ### Known issues
 - Class associations, aggregations and compositions show From and To multiplicity fields in the connection form; invalid ranges are refused before anything changes.
