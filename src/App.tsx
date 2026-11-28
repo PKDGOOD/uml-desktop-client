@@ -25,6 +25,7 @@ import { HistoryDialog } from './components/project/HistoryDialog';
 import { ConflictDialog } from './components/project/ConflictDialog';
 import { findTextModelConflicts, resolveTextModelConflicts, type ConflictChoice, type TextModelConflict } from './engine/textModelConflicts';
 import { ExportEngine } from './engine/exportEngine';
+import { handleSaveConflict } from './engine/saveConflict';
 import { checkProjectData, readProjectFile, writeProjectFile } from './parser/project/projectFileIO';
 import { version as appVersion } from '../package.json';
 import type {
@@ -313,11 +314,7 @@ const App: React.FC = () => {
             projectDocumentRef.current = null;
             setProjectDocument(null);
           }
-          const how = { modified: 'changed', deleted: 'deleted', replaced: 'replaced' }[outcome.change];
-          setFileNotice({
-            text: `The project file was ${how} outside UML Studio since it was opened or last saved, so it was not overwritten. Your changes are unsaved: Save again to choose where to keep them.`,
-            error: true,
-          });
+          setFileNotice({ text: handleSaveConflict(workspace, outcome.change), error: true });
           return;
         }
         // Only an acknowledgment of exactly this request marks its revision saved.
