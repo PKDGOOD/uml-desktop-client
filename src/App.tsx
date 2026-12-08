@@ -29,6 +29,7 @@ import { handleSaveConflict } from './engine/saveConflict';
 import { checkProjectData, readProjectFile, writeProjectFile } from './parser/project/projectFileIO';
 import { HistoryStore, type HistoryRecord } from './engine/history/historyStore';
 import { historyBackendFor, takeSnapshot } from './engine/history/projectHistory';
+import { prepareRestore } from './engine/history/restoreSnapshot';
 import type { HistoryIpc } from './engine/history/historyBackend';
 import { version as appVersion } from '../package.json';
 import type {
@@ -358,19 +359,19 @@ const App: React.FC = () => {
     }
   }, []);
 
+  // A08.07: the current work is stored as a pre-restore snapshot before anything is replaced.
   const handleRestoreRecord = useCallback(async (record: HistoryRecord) => {
     const workspace = workspaceRef.current;
     if (!workspace) throw new Error('No project is open');
-    const content = await history.store.read(workspace.projectId, record.id);
-    const read = readProjectFile(content, { createId: () => workspace.projectId, checkFileSize: false });
-    if (!read.success) throw new Error(`This snapshot cannot be restored: ${read.errors.slice(0, 3).map((error) => error.message).join('; ')}`);
-    await takeSnapshot(history.store, workspace, 'pre-restore', `Before restoring "${record.description || record.createdAt}"`, WRITER);
-    const problem = replaceProject(read.data.project, projectDocumentRef.current, workspace.projectId);
+    const { project } = await prepareRestore(history.store, workspace, record, WRITER);
+    if (workspaceRef.current !== workspace) throw new Error('The project changed while restoring; nothing was restored.');
+    // A new session: undo history starts empty instead of mixing the two documents.
+    const problem = replaceProject(project, projectDocumentRef.current, workspace.projectId);
     // The dialog stays open and shows why; the current project is untouched.
     if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
     workspaceRef.current?.markUnsaved();
     setHistoryOpen(false);
-    setFileNotice({ text: 'Snapshot restored. Save to update your project file.' });
+    setFileNotice({ text: 'Snapshot restored as unsaved changes. Your previous work is in History (Before restore). Save to update your project file.' });
   }, [replaceProject]);
 
   // A03.09: the open waits here while the user chooses between stored text and diagram.
