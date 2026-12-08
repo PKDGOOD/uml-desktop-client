@@ -35,6 +35,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Update Konva to 10.11.0, @vitejs/plugin-react to 6.3.0, Vitest to 5.1.2 and actions/setup-node to 7.1.0.
 - History lists snapshots by type (manual, before deletion, before restore, before conflict, recovery checkpoint) with an optional description, time and size, says where it is stored, and reports damaged history instead of showing it as empty.
 - Restoring a snapshot checks it first, then stores the current work as a Before restore snapshot; if either step fails nothing changes. The restored version opens as unsaved with a fresh undo history.
+- Deleting a folder or diagram lists what will be deleted and stores a snapshot of the whole project first; if the snapshot cannot be stored, nothing is deleted. History offers it as **Restore before deletion**.
 
 ### Known issues
 - Class associations, aggregations and compositions show From and To multiplicity fields in the connection form; invalid ranges are refused before anything changes.

@@ -18,6 +18,8 @@ export interface ProjectTreeProps {
   onSearchResultClick?: (diagramId: string, elementName?: string) => void;
   /** Diagram data for element-level search (diagramId → element names) */
   diagramElements?: Record<string, string[]>;
+  /** Asks to delete a folder or diagram; the app confirms and protects it first (A08.09). */
+  onDeleteRequest?: (nodeId: string) => void;
 }
 
 // Session storage key for folder expand/collapse state
@@ -149,6 +151,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
   onTreeChange,
   onSearchResultClick,
   diagramElements,
+  onDeleteRequest,
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([...getPersistedExpanded(), ...collectDefaultExpanded(tree)]));
   const [searchQuery, setSearchQuery] = useState('');
@@ -226,11 +229,15 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
 
   const handleDeleteFolder = useCallback(
     (nodeId: string, nodeName: string) => {
+      if (onDeleteRequest) {
+        onDeleteRequest(nodeId);
+        return;
+      }
       if (!window.confirm(`Delete "${nodeName}" and its contents? This cannot be undone.`)) return;
       const [newTree] = removeNode(cloneTree(tree), nodeId);
       onTreeChange(newTree);
     },
-    [tree, onTreeChange],
+    [tree, onTreeChange, onDeleteRequest],
   );
 
   // --- Drag and drop ---

@@ -23,6 +23,8 @@ import { createExampleProject, createProject } from './engine/projectFactory';
 import { CreateDialog } from './components/project/CreateDialog';
 import { HistoryDialog } from './components/project/HistoryDialog';
 import { ConflictDialog } from './components/project/ConflictDialog';
+import { DeleteNodeDialog } from './components/project/DeleteNodeDialog';
+import { deleteWithProtection, deletionImpact, type DeletionImpact } from './engine/history/protectedDelete';
 import { findTextModelConflicts, resolveTextModelConflicts, type ConflictChoice, type TextModelConflict } from './engine/textModelConflicts';
 import { ExportEngine } from './engine/exportEngine';
 import { handleSaveConflict } from './engine/saveConflict';
@@ -605,6 +607,29 @@ const App: React.FC = () => {
     workspaceRef.current?.setTree(tree);
   }, []);
 
+  // A08.09: a folder/diagram is deleted only after a pre-delete snapshot is stored.
+  const [deletion, setDeletion] = useState<{ impact: DeletionImpact; busy: boolean; error?: string } | null>(null);
+  const handleDeleteRequest = useCallback((nodeId: string) => {
+    void (async () => {
+      if (fileBusyRef.current || !(await resolvePendingForm())) return;
+      const workspace = workspaceRef.current;
+      const impact = workspace ? deletionImpact(workspace, nodeId) : null;
+      if (impact) setDeletion({ impact, busy: false });
+    })();
+  }, [resolvePendingForm]);
+  const confirmDeletion = useCallback(async () => {
+    const workspace = workspaceRef.current;
+    if (!workspace || !deletion) return;
+    setDeletion({ ...deletion, busy: true, error: undefined });
+    try {
+      const { impact } = await deleteWithProtection(history.store, workspace, deletion.impact.nodeId, WRITER);
+      setDeletion(null);
+      setFileNotice({ text: `Deleted ${impact.kind} "${impact.name}". History → Restore before deletion brings the project back as it was.` });
+    } catch (error) {
+      setDeletion({ ...deletion, busy: false, error: (error as Error).message });
+    }
+  }, [deletion]);
+
   const handlePropertyChange = useCallback((elementId: string, properties: Partial<ElementProperties>) => {
     return applyCanvasChange({ type: 'element-update', elementId, properties });
   }, [applyCanvasChange]);
@@ -646,6 +671,10 @@ const App: React.FC = () => {
       {createMode && <CreateDialog mode={createMode} tree={projectStore.tree} onCancel={() => setCreateMode(null)} onCreate={handleCreate} />}
       {conflictReview && <ConflictDialog conflicts={conflictReview.conflicts}
         onCancel={() => conflictReview.decide(null)} onOpen={(choices) => conflictReview.decide(choices)} />}
+      {deletion && <DeleteNodeDialog impact={deletion.impact} busy={deletion.busy} error={deletion.error}
+        onCancel={() => setDeletion(null)}
+        onDelete={() => { void confirmDeletion(); }}
+        onOpenHistory={() => { setDeletion(null); setHistoryOpen(true); }} />}
       {historyOpen && projectData && workspaceRef.current && <HistoryDialog
         store={history.store}
         unavailable={history.unavailable}
@@ -734,6 +763,7 @@ const App: React.FC = () => {
             activeDiagramId={projectStore.activeDiagramId}
             onDiagramOpen={handleDiagramOpen}
             onTreeChange={handleTreeChange}
+            onDeleteRequest={handleDeleteRequest}
             onSearchResultClick={(diagramId) => handleDiagramOpen(diagramId)}
             diagramElements={diagramElements}
           />
