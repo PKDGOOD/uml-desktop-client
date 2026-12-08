@@ -82,5 +82,6 @@ describe('restore of large generated snapshots (review fix)', () => {
     expect(snapshot.bytes).toBeGreaterThan(16 * 1024 * 1024);
     const { project } = await prepareRestore(store, session, snapshot, WRITER);
     expect(Object.keys(project.diagrams)).toHaveLength(Object.keys(session.project.diagrams).length);
-  });
+    // Hashes and parses over 16 MiB several times; about 1 s locally, over 5 s on a hosted macOS runner.
+  }, 60_000);
 });
