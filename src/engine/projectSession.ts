@@ -261,10 +261,18 @@ export class ProjectSession {
     };
   }
 
-  markSaved(revision: number, updatedAt: string): void {
+  /**
+   * Records that the file now holds the snapshot taken at `revision` (A07.01).
+   * An acknowledgment older than one already recorded, or for a revision this
+   * session never reached, changes nothing: a late answer for an older save
+   * cannot move the saved point backwards. Returns whether it was recorded.
+   */
+  markSaved(revision: number, updatedAt: string): boolean {
+    if (this.disposed || revision < this.savedRevision || revision > this.revision) return false;
     this.savedRevision = revision;
     this.project = { ...this.project, metadata: { ...this.project.metadata, updatedAt } };
     this.onChange();
+    return true;
   }
 
   /** After this the session ignores late timers and callbacks, and refuses every edit. */

@@ -1,0 +1,156 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createProject } from './projectFactory';
+import { ProjectSession } from './projectSession';
+import { ProjectFiles, saveNotice, type NativeProjectFiles, type SaveOutcome } from './projectFiles';
+import { writeProjectFile } from '../parser/project/projectFileIO';
+
+interface Call { kind: 'save' | 'save-as'; data: string; sequence: number; revision: number; resolve: (value: unknown) => void; reject: (error: Error) => void }
+
+/** A desktop bridge whose answers the test releases one by one. */
+function fakeNative() {
+  const calls: Call[] = [];
+  const released: string[] = [];
+  let handles = 0;
+  const pending = <T,>(kind: Call['kind'], data: string, sequence: number, revision: number) =>
+    new Promise<T>((resolve, reject) => calls.push({ kind, data, sequence, revision, resolve: resolve as (value: unknown) => void, reject }));
+  const native: NativeProjectFiles = {
+    saveProject: (_handle, data, sequence, revision) => pending<SaveOutcome>('save', data, sequence, revision),
+    saveProjectAs: (_name, data, sequence, revision) => pending('save-as', data, sequence, revision),
+    releaseDocument: async (handle) => { released.push(handle); },
+  };
+  const ack = (call: Call): SaveOutcome => ({ status: 'saved', sequence: call.sequence, revision: call.revision });
+  const answerAs = (call: Call, outcome: SaveOutcome = ack(call)) =>
+    call.resolve({ handle: `handle-${++handles}`, name: `file-${handles}.uml.json`, saved: outcome });
+  return { native, calls, released, ack, answerAs };
+}
+
+function setup(document: { handle: string; name: string } | null = { handle: 'opened', name: 'a.uml.json' }) {
+  const bridge = fakeNative();
+  const download = vi.fn();
+  const files = new ProjectFiles({
+    native: bridge.native,
+    download,
+    serialize: (doc) => writeProjectFile(doc, { app: 'UML Studio', version: 'test' }),
+  });
+  const session = new ProjectSession(createProject('Saving'), vi.fn());
+  session.addDiagram('One', 'class');
+  files.attach(session, document);
+  return { ...bridge, files, session, download };
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('A07.01 acknowledged save revisions', () => {
+  it('marks only the acknowledged revision saved and keeps later edits dirty', async () => {
+    const { files, session, calls, ack } = setup();
+    const saving = files.save();
+    await flush();
+    session.markUnsaved(); // an edit while the write runs
+    calls[0].resolve(ack(calls[0]));
+    expect(await saving).toEqual({ status: 'saved', dirty: true });
+    expect(session.dirty).toBe(true);
+    const again = files.save();
+    await flush();
+    calls[1].resolve(ack(calls[1]));
+    expect(await again).toEqual({ status: 'saved', dirty: false });
+    expect(session.dirty).toBe(false);
+  });
+
+  it('leaves the project dirty when the save dialog is canceled or the write fails', async () => {
+    const cancel = setup(null);
+    const canceled = cancel.files.save();
+    await flush();
+    cancel.calls[0].resolve(null);
+    expect(await canceled).toEqual({ status: 'canceled' });
+    expect(cancel.session.dirty).toBe(true);
+    expect(cancel.files.document).toBeNull();
+
+    const fail = setup();
+    const failed = fail.files.save();
+    await flush();
+    fail.calls[0].reject(new Error('disk full'));
+    expect(await failed).toEqual({ status: 'failed', message: 'disk full' });
+    expect(fail.session.dirty).toBe(true);
+    expect(saveNotice(await failed)?.error).toBe(true);
+  });
+
+  it('does not mark anything saved from an answer for another request or a superseded one', async () => {
+    const { files, session, calls } = setup();
+    const first = files.save();
+    await flush();
+    calls[0].resolve({ status: 'saved', sequence: calls[0].sequence + 1, revision: calls[0].revision });
+    expect(await first).toEqual({ status: 'superseded' });
+    const second = files.save();
+    await flush();
+    calls[1].resolve({ status: 'superseded', newerSequence: 99, sequence: calls[1].sequence, revision: calls[1].revision });
+    expect(await second).toEqual({ status: 'superseded' });
+    expect(session.dirty).toBe(true);
+  });
+
+  it('runs one save at a time; requests during a save share one follow-up with a fresh snapshot', async () => {
+    const { files, session, calls, ack } = setup();
+    const first = files.save();
+    await flush();
+    session.markUnsaved();
+    const second = files.save();
+    const third = files.save();
+    expect(third).toBe(second);
+    await flush();
+    expect(calls).toHaveLength(1); // the follow-up waits for the running write
+    calls[0].resolve(ack(calls[0]));
+    await first;
+    await flush();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].sequence).toBeGreaterThan(calls[0].sequence);
+    expect(calls[1].revision).toBe(session.revision);
+    calls[1].resolve(ack(calls[1]));
+    expect(await second).toEqual({ status: 'saved', dirty: false });
+  });
+
+  it('never moves the saved point backwards for a late acknowledgment', () => {
+    const session = new ProjectSession(createProject('Order'), vi.fn());
+    session.markUnsaved();
+    const older = session.revision;
+    session.markUnsaved();
+    expect(session.markSaved(session.revision, 'now')).toBe(true);
+    expect(session.markSaved(older, 'later')).toBe(false);
+    expect(session.dirty).toBe(false);
+    expect(session.markSaved(session.revision + 1, 'future')).toBe(false);
+  });
+
+  it('a first save adopts the chosen destination only on success', async () => {
+    const { files, calls, answerAs } = setup(null);
+    const saving = files.save();
+    await flush();
+    expect(calls[0].kind).toBe('save-as');
+    answerAs(calls[0]);
+    expect((await saving).status).toBe('saved');
+    expect(files.document?.handle).toBe('handle-1');
+  });
+
+  it('a conflict leaves the file alone, drops the destination and keeps the project unsaved', async () => {
+    const { files, session, calls, released } = setup();
+    session.markSaved(session.revision, 'now');
+    const saving = files.save();
+    await flush();
+    calls[0].resolve({ status: 'conflict', change: 'modified', sequence: calls[0].sequence, revision: calls[0].revision });
+    const result = await saving;
+    expect(result.status).toBe('conflict');
+    expect(session.dirty).toBe(true);
+    expect(files.document).toBeNull();
+    expect(released).toEqual(['opened']);
+  });
+});
+
+describe('A07.03 browser download requests', () => {
+  it('requests a download without acknowledging persistence', async () => {
+    const download = vi.fn();
+    const files = new ProjectFiles({ download, serialize: () => '{}' });
+    const session = new ProjectSession(createProject('Browser'), vi.fn());
+    session.markUnsaved();
+    files.attach(session, null);
+    expect(await files.save()).toEqual({ status: 'download-requested', dirty: true });
+    expect(download).toHaveBeenCalledWith('{}', 'Browser');
+    expect(session.dirty).toBe(true);
+  });
+});
