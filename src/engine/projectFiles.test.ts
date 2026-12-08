@@ -167,6 +167,7 @@ describe('A07.02 Save As forks the project', () => {
   it('writes a copy with a new identity and switches to it only after success', async () => {
     const { files, session, calls, ack, answerAs, released } = setup();
     const original = session.projectId;
+    session.project.metadata.createdAt = '2020-01-01T00:00:00.000Z';
     const first = files.save();
     await flush();
     calls[0].resolve(ack(calls[0]));
@@ -190,6 +191,9 @@ describe('A07.02 Save As forks the project', () => {
     expect(before.projectId).toBe(original);
     expect(copy.projectId).toBe('copy-1');
     expect(Object.keys(copy.project.diagrams)).toEqual(Object.keys(before.project.diagrams));
+    // Device history is keyed by creation time and name today: the copy gets its own.
+    expect(copy.project.metadata.createdAt).not.toBe(before.project.metadata.createdAt);
+    expect(session.project.metadata.createdAt).toBe(copy.project.metadata.createdAt);
 
     // Later saves go to the copy under its identity.
     const next = files.save();

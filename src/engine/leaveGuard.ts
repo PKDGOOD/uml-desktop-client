@@ -17,6 +17,10 @@ export interface LeaveGuard {
   /** Shows the question; resolves with the user's answer. */
   ask(): Promise<LeaveChoice>;
   save(): Promise<SaveResult>;
+  /** True while the property form holds unapplied input (A05.02). */
+  formPending?(): boolean;
+  /** Apply / Discard / Keep editing for that input; true to continue. */
+  settleForm?(): Promise<boolean>;
 }
 
 /** `saved`: the action continues after a save the user chose in the question. */
@@ -24,7 +28,23 @@ export type LeaveDecision =
   | { proceed: true; saved?: true }
   | { proceed: false; notice?: { text: string; error?: boolean } };
 
+/**
+ * The property form stays usable while a save runs, and unapplied input does
+ * not make the project dirty, so input typed during the save is settled after
+ * it; if applying it made the project dirty, the question is asked again.
+ */
 export async function guardLeave(guard: LeaveGuard): Promise<LeaveDecision> {
+  let saved = false;
+  for (;;) {
+    const decision = await askOnce(guard);
+    if (!decision.proceed) return decision;
+    saved ||= Boolean(decision.saved);
+    if (!guard.formPending?.()) return saved ? { proceed: true, saved: true } : { proceed: true };
+    if (!(await guard.settleForm!())) return { proceed: false };
+  }
+}
+
+async function askOnce(guard: LeaveGuard): Promise<LeaveDecision> {
   if (!guard.isDirty()) return { proceed: true };
   const choice = await guard.ask();
   if (choice === 'cancel') return { proceed: false };

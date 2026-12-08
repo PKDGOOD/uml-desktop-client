@@ -231,13 +231,15 @@ const App: React.FC = () => {
       isDirty: () => Boolean(workspaceRef.current?.dirty),
       ask: () => new Promise<LeaveChoice>((resolve) => setLeavePrompt({ action, resolve })),
       save: () => runSave('save'),
+      formPending: () => Boolean(formGuardRef.current?.isDirty()),
+      settleForm: resolvePendingForm,
     });
     if (!decision.proceed) {
       if (decision.notice) setFileNotice(decision.notice);
       return 'stay';
     }
     return decision.saved ? 'saved' : 'continue';
-  }, [runSave]);
+  }, [resolvePendingForm, runSave]);
   const confirmLeave = useCallback(async (action: string) => (await leaveProject(action)) !== 'stay', [leaveProject]);
 
   // Closing the window: the main process asks Save / Don't Save / Cancel whenever
@@ -266,6 +268,11 @@ const App: React.FC = () => {
             if (result.status === 'saved') setFileNotice({ text: 'Saved, but newer edits are still unsaved, so the window stayed open.', error: true });
             return;
           }
+        }
+        // Input typed into the inspector during the save is not in the file.
+        if (formGuardRef.current?.isDirty()) {
+          setFileNotice({ text: 'Saved, but the property form has unapplied changes, so the window stayed open.', error: true });
+          return;
         }
         await api.closeWindow();
       })();

@@ -36,7 +36,7 @@ export interface NativeProjectFiles {
 export interface SaveTarget {
   readonly dirty: boolean;
   readonly projectId: string;
-  adoptIdentity(projectId: string): void;
+  adoptIdentity(projectId: string, createdAt?: string): void;
   readonly project: { metadata: { name: string } };
   documentSnapshot(): SessionSnapshot;
   markSaved(revision: number, updatedAt: string): boolean;
@@ -169,8 +169,12 @@ export class ProjectFiles {
       } else {
         // A copy of a project that already has a file is a new project (P-06).
         const identity = current ? this.newId() : target.projectId;
-        snapshot.document.project.id = identity;
-        const copy = identity === target.projectId ? data : this.options.serialize(snapshot.document);
+        const fork = identity !== target.projectId;
+        // The copy is created now. Device history is keyed by creation time and
+        // name today (A08.01 will key it by project ID), so this also starts
+        // the copy's own history instead of sharing the original's.
+        if (fork) snapshot.document.project = { ...snapshot.document.project, id: identity, createdAt: new Date().toISOString() };
+        const copy = fork ? this.options.serialize(snapshot.document) : data;
         const saved = await native.saveProjectAs(target.project.metadata.name, copy, sequence, snapshot.revision);
         if (!saved) return { status: 'canceled' };
         written = { handle: saved.handle, name: saved.name };
@@ -182,7 +186,7 @@ export class ProjectFiles {
         // The new file exists now: the session edits it from here on.
         if (this.destination && this.destination.handle !== written.handle) this.release(this.destination);
         this.setDestination(written);
-        if (identity !== target.projectId) target.adoptIdentity(identity);
+        if (fork) target.adoptIdentity(identity, snapshot.document.project.createdAt);
         outcome = saved.saved;
       }
       if (this.target !== target) return { status: 'stale' };

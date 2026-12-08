@@ -283,9 +283,11 @@ export class ProjectSession {
    * The session now edits a copy saved under a new identity (A07.02). The
    * diagrams, drafts and undo history carry over; only the project ID changes.
    */
-  adoptIdentity(projectId: string): void {
+  adoptIdentity(projectId: string, createdAt?: string): void {
     if (this.disposed) return;
     this.identity = projectId;
+    // The copy's own creation time; device history is keyed by it until A08.01 keys it by project ID.
+    if (createdAt) this.project = { ...this.project, metadata: { ...this.project.metadata, createdAt } };
     this.onChange();
   }
 

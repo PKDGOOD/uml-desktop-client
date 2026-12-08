@@ -54,6 +54,28 @@ describe('A07.04 protecting unsaved work before New, Open and close', () => {
     expect((await guard('save', { status: 'download-requested', dirty: false }).run()).proceed).toBe(false);
   });
 
+  it('settles property input typed during the save before continuing, and asks again if it applied', async () => {
+    let dirty = true;
+    let pending = false;
+    const ask = vi.fn(async (): Promise<LeaveChoice> => 'save');
+    const save = vi.fn(async (): Promise<SaveResult> => {
+      if (save.mock.calls.length === 1) pending = true; // typed into the inspector while the first write ran
+      dirty = false;
+      return { status: 'saved', dirty: false };
+    });
+    const settleForm = vi.fn(async () => { pending = false; dirty = true; return true; }); // Apply
+    const decision = await guardLeave({ isDirty: () => dirty, ask, save, formPending: () => pending, settleForm });
+    expect(settleForm).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledTimes(2); // the applied input made the project unsaved again
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(decision).toEqual({ proceed: true, saved: true });
+
+    const keep = await guardLeave({
+      isDirty: () => false, ask, save, formPending: () => true, settleForm: async () => false,
+    });
+    expect(keep).toEqual({ proceed: false });
+  });
+
   it('maps the window close question: Save hands back, Don’t Save closes, Cancel and anything else stay', () => {
     expect(CLOSE_BUTTONS).toEqual(['Save', 'Don’t Save', 'Cancel']);
     expect(closeDecision(0)).toBe('save');
