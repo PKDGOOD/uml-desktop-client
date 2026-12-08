@@ -213,7 +213,7 @@ export class HistoryStore {
       record.bytes = file.bytes;
       const index = await this.loadIndex(projectId, key, []);
       // Retention runs before the write and removes only unprotected records.
-      const pruned = await this.planRetention(key, index, record);
+      const pruned = await this.planRetention(key, index, record, this.backend.measure(file.text));
       for (const victim of pruned) await this.removeRecord(victim.key, victim.record.id, victim.key === key ? index : undefined);
       await this.backend.write(`${key}/${record.id}.json`, file.text);
       index.records = [record, ...index.records.filter((entry) => entry.id !== record.id)].sort(byNewest);
@@ -311,7 +311,7 @@ export class HistoryStore {
    * unprotected records of any project until the total fits. Throws
    * `HistoryQuotaError` (and removes nothing) when protected data leaves no room.
    */
-  private async planRetention(key: string, index: HistoryIndexFile, record: HistoryRecord): Promise<PlannedRemoval[]> {
+  private async planRetention(key: string, index: HistoryIndexFile, record: HistoryRecord, storedBytes: number): Promise<PlannedRemoval[]> {
     const planned: PlannedRemoval[] = [];
     if (isProtectiveKind(record.kind)) {
       const automatic = index.records.filter((entry) => isProtectiveKind(entry.kind)).sort(byNewest);
@@ -321,9 +321,12 @@ export class HistoryStore {
     }
     const entries = await this.backend.list();
     const used = entries.reduce((sum, entry) => sum + entry.bytes, 0);
-    const plannedBytes = () => planned.reduce((sum, victim) => sum + victim.record.bytes, 0);
+    // Sizes as the backend counts them (UTF-16 in a browser), never mixed with UTF-8 record sizes.
+    const sizes = new Map(entries.map((entry) => [entry.key, entry.bytes]));
+    const sizeOf = (victim: PlannedRemoval) => sizes.get(`${victim.key}/${victim.record.id}.json`) ?? 0;
+    const plannedBytes = () => planned.reduce((sum, victim) => sum + sizeOf(victim), 0);
     // The index grows by about one record's metadata; leave room for it.
-    const needed = record.bytes + 1024;
+    const needed = storedBytes + this.backend.measure(' '.repeat(1024));
     if (used - plannedBytes() + needed <= this.retention.totalBytes) return planned;
 
     const candidates: PlannedRemoval[] = [];

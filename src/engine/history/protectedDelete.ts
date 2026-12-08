@@ -76,9 +76,12 @@ export class DeletionBlockedError extends Error {
 /** Store a pre-delete snapshot, then remove the item. Throws `DeletionBlockedError` and changes nothing when protection fails. */
 export async function deleteWithProtection(
   store: HistoryStore, session: ProjectSession, nodeId: string, writer: ProjectFileWriter,
+  options: { unavailable?: string } = {},
 ): Promise<{ impact: DeletionImpact; protection: HistoryRecord }> {
   const impact = deletionImpact(session, nodeId);
   if (!impact) throw new Error('The item to delete no longer exists.');
+  // A snapshot kept only in memory is gone after a reload, so it protects nothing.
+  if (options.unavailable) throw new DeletionBlockedError(new Error(`History cannot be stored here: ${options.unavailable}`));
   let protection: HistoryRecord;
   try {
     protection = await takeSnapshot(store, session, 'pre-delete', `Before deleting ${impact.kind} "${impact.name}"`, writer);

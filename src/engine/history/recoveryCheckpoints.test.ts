@@ -169,3 +169,18 @@ describe('ProjectSession.recoverySnapshot (A08.04)', () => {
     expect(document.diagrams[id]).toEqual({ model, text: 'classDiagram "Shop" {\n  class {', textStatus: 'invalid' });
   });
 });
+
+describe('checkpoint of a pending diagram type change (review fix)', () => {
+  it('keeps the tree type in step with the previewed model so the checkpoint reopens', () => {
+    const session = new ProjectSession(createExampleProject('Shop'), () => {}, { projectId: 'shop' });
+    const id = Object.keys(session.project.diagrams)[0];
+    session.getSession(id);
+    const name = session.project.diagrams[id].name;
+    session.editText(id, `@usecase-diagram "${name}"\nactor Customer\nusecase Order\nCustomer -- Order\n`);
+    const { document } = session.recoverySnapshot();
+    expect(document.diagrams[id].textStatus).toBe('in-sync');
+    expect(document.diagrams[id].model.type).toBe('usecase');
+    const reopened = readProjectFile(writeProjectFile(document, { app: 'UML Studio', version: 'test' }), { createId: () => 'x' });
+    expect(reopened.success ? 'ok' : reopened.errors.map((error) => error.message)).toBe('ok');
+  });
+});

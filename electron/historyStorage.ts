@@ -70,7 +70,8 @@ export class HistoryFileStorage {
       for (const entry of names) {
         const key = keyPrefix ? `${keyPrefix}/${entry.name}` : entry.name;
         if (entry.isDirectory() && depth < 2) await walk(path.join(directory, entry.name), key, depth + 1);
-        else if (entry.isFile() && HISTORY_KEY_PATTERN.test(key) && key.startsWith(prefix)) {
+        // atomicWrite's leftovers (`<target>.<uuid>.tmp`) after a crash are not entries.
+        else if (entry.isFile() && !entry.name.endsWith('.tmp') && HISTORY_KEY_PATTERN.test(key) && key.startsWith(prefix)) {
           const stat = await nodeFs.stat(path.join(directory, entry.name));
           entries.push({ key, bytes: stat.size });
         }

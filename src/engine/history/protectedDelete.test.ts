@@ -73,3 +73,17 @@ describe('protected deletion (A08.09)', () => {
     expect(html).toContain('Manage history storage');
   });
 });
+
+describe('protected deletion without durable history (review fix)', () => {
+  it('blocks deletion when history would only be kept in memory', async () => {
+    const { session } = project();
+    const backend = memoryHistoryBackend();
+    const tree = structuredClone(session.project.tree);
+    const error = await deleteWithProtection(new HistoryStore(backend), session, 'folder-1', WRITER, { unavailable: 'This browser refused local storage.' })
+      .catch((caught) => caught);
+    expect(error).toBeInstanceOf(DeletionBlockedError);
+    expect((error as Error).message).toMatch(/History cannot be stored here: This browser refused local storage/);
+    expect(session.project.tree).toEqual(tree);
+    expect(backend.entries.size).toBe(0);
+  });
+});

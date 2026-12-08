@@ -29,7 +29,9 @@ export async function prepareRestore(
   store: HistoryStore, session: ProjectSession, record: HistoryRecord, writer: ProjectFileWriter,
 ): Promise<PreparedRestore> {
   const content = await store.read(session.projectId, record.id);
-  const read = readProjectFile(content, { createId: () => session.projectId });
+  // Snapshots are generated from open projects, so the same rules as creating one
+  // apply: every structural and reference rule, but not the file byte ceiling.
+  const read = readProjectFile(content, { createId: () => session.projectId, checkFileSize: false });
   if (!read.success) throw new Error(`This snapshot cannot be restored: ${summarize(read.errors)}`);
   const checked = checkProjectData(read.data.project);
   if (!checked.success) throw new Error(`This snapshot cannot be restored: ${summarize(checked.errors)}`);

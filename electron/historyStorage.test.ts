@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HistoryFileStorage, registerHistoryHandlers } from './historyStorage';
 import { HistoryStore } from '../src/engine/history/historyStore';
-import type { HistoryBackend } from '../src/engine/history/historyBackend';
+import { byteLength, type HistoryBackend } from '../src/engine/history/historyBackend';
 import type { CallerEvent, CallerPolicy, IpcRegistrar } from './ipcPolicy';
 
 let root: string;
@@ -18,6 +18,7 @@ const asBackend = (storage: HistoryFileStorage): HistoryBackend => ({
   remove: (key) => storage.remove(key),
   move: (from, to) => storage.move(from, to),
   list: (prefix) => storage.list(prefix),
+  measure: byteLength,
 });
 
 describe('HistoryFileStorage (A08.01)', () => {
@@ -37,6 +38,8 @@ describe('HistoryFileStorage (A08.01)', () => {
     await storage.write('p/a.json', 'abc');
     await storage.write('p/quarantine/b.json', 'de');
     await fs.writeFile(path.join(root, 'p', '.a.json.123.tmp'), 'partial');
+    // The name atomicWrite gives its temporary file.
+    await fs.writeFile(path.join(root, 'p', 'a.json.0f8e2c1a-4b6d-4e2f-9a7c-3d5b1e0f2a44.tmp'), 'partial');
     expect(await storage.list()).toEqual([{ key: 'p/a.json', bytes: 3 }, { key: 'p/quarantine/b.json', bytes: 2 }]);
     expect(await storage.list('p/q')).toEqual([{ key: 'p/quarantine/b.json', bytes: 2 }]);
     expect(await new HistoryFileStorage(path.join(root, 'missing')).list()).toEqual([]);

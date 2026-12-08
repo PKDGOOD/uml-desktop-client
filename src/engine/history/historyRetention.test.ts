@@ -106,3 +106,16 @@ describe('history retention (A08.02)', () => {
     console.info(`A08.02 measurement: typical 20-diagram record ${record.bytes} bytes; full automatic history ${perProject} bytes`);
   });
 });
+
+describe('retention in browser storage units (review fix)', () => {
+  it('keeps replacing checkpoints within a budget counted in UTF-16 bytes', async () => {
+    const { localStorageHistoryBackend } = await import('./historyBackend');
+    const { fakeStorage } = await import('./testStorage');
+    const store = new HistoryStore(localStorageHistoryBackend(fakeStorage()), { now: clock(), retention: { totalBytes: 16000 } });
+    for (let i = 0; i < 6; i++) {
+      await store.put('p', { kind: 'checkpoint', projectName: 'P', content: String(i % 10).repeat(2000), revision: i + 1 });
+      expect((await store.usage()).totalBytes).toBeLessThanOrEqual(16000);
+    }
+    expect((await store.list('p')).records.map((record) => record.revision)).toEqual([6, 5]);
+  });
+});

@@ -4,7 +4,7 @@ import { memoryHistoryBackend } from './historyBackend';
 import { takeSnapshot } from './projectHistory';
 import { prepareRestore } from './restoreSnapshot';
 import { ProjectSession } from '../projectSession';
-import { createExampleProject } from '../projectFactory';
+import { createExampleProject, createProject } from '../projectFactory';
 import { readProjectFile } from '../../parser/project/projectFileIO';
 
 const WRITER = { app: 'UML Studio', version: 'test' };
@@ -65,5 +65,22 @@ describe('restore from history (A08.07)', () => {
     const before = new Map(backend.entries);
     await expect(prepareRestore(full, session, snapshot, WRITER)).rejects.toThrow(/could not be protected, so nothing was restored/);
     expect(backend.entries).toEqual(before);
+  });
+});
+
+describe('restore of large generated snapshots (review fix)', () => {
+  it('restores a snapshot over 16 MiB that it was allowed to create', async () => {
+    const store = new HistoryStore(memoryHistoryBackend());
+    const session = new ProjectSession(createProject('Big'), () => {}, { projectId: 'big' });
+    const texts: Record<string, string> = { ...session.project.diagramTexts };
+    for (let i = 0; i < 17; i++) {
+      const id = session.addDiagram(`Big ${i}`, 'class');
+      texts[id] = `@class-diagram "Big ${i}"\n// ${'x'.repeat(1_000_000)}\n`;
+    }
+    session.project = { ...session.project, diagramTexts: texts };
+    const snapshot = await takeSnapshot(store, session, 'manual', 'Large', WRITER);
+    expect(snapshot.bytes).toBeGreaterThan(16 * 1024 * 1024);
+    const { project } = await prepareRestore(store, session, snapshot, WRITER);
+    expect(Object.keys(project.diagrams)).toHaveLength(Object.keys(session.project.diagrams).length);
   });
 });

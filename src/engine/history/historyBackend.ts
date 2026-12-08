@@ -29,6 +29,8 @@ export interface HistoryBackend {
   move(from: string, to: string): Promise<void>;
   /** Every entry under `prefix` (all entries when omitted). */
   list(prefix?: string): Promise<HistoryEntryInfo[]>;
+  /** The size `list` would report for an entry holding `content`, so retention compares like with like. */
+  measure(content: string): number;
 }
 
 /**
@@ -63,8 +65,12 @@ export function memoryHistoryBackend(entries = new Map<string, string>()): Histo
     async list(prefix = '') {
       return [...entries].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, bytes: byteLength(value) }));
     },
+    measure: byteLength,
   };
 }
+
+/** localStorage keeps UTF-16 strings; count what it holds, not the UTF-8 size. */
+const utf16Bytes = (text: string): number => text.length * 2;
 
 /** The part of the Web Storage API the browser backend uses. */
 export type KeyValueStorage = Pick<Storage, 'length' | 'key' | 'getItem' | 'setItem' | 'removeItem'>;
@@ -107,9 +113,9 @@ export function localStorageHistoryBackend(storage: KeyValueStorage): HistoryBac
       return keys()
         .map((key) => key.slice(prefix.length))
         .filter((key) => key.startsWith(listPrefix))
-        // localStorage keeps UTF-16 strings; count what it holds, not the UTF-8 size.
-        .map((key) => ({ key, bytes: (storage.getItem(prefix + key)?.length ?? 0) * 2 }));
+        .map((key) => ({ key, bytes: utf16Bytes(storage.getItem(prefix + key) ?? '') }));
     },
+    measure: utf16Bytes,
   };
 }
 
@@ -131,5 +137,7 @@ export function ipcHistoryBackend(ipc: HistoryIpc): HistoryBackend {
     remove: (key) => ipc.remove(checkHistoryKey(key)),
     move: (from, to) => ipc.move(checkHistoryKey(from), checkHistoryKey(to)),
     list: (prefix = '') => ipc.list(prefix),
+    // The main process reports file sizes, and files hold UTF-8.
+    measure: byteLength,
   };
 }

@@ -622,7 +622,7 @@ const App: React.FC = () => {
     if (!workspace || !deletion) return;
     setDeletion({ ...deletion, busy: true, error: undefined });
     try {
-      const { impact } = await deleteWithProtection(history.store, workspace, deletion.impact.nodeId, WRITER);
+      const { impact } = await deleteWithProtection(history.store, workspace, deletion.impact.nodeId, WRITER, { unavailable: history.unavailable });
       setDeletion(null);
       setFileNotice({ text: `Deleted ${impact.kind} "${impact.name}". History → Restore before deletion brings the project back as it was.` });
     } catch (error) {
