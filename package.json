@@ -22,6 +22,7 @@
     "repo:check": "node scripts/check-repo.mjs",
     "notices": "node scripts/generate-notices.mjs",
     "notices:check": "node scripts/generate-notices.mjs --check",
+    "notices:packaged": "node scripts/check-packaged-notices.mjs",
     "parser:check": "node scripts/check-parser-build.mjs",
     "csp:check": "node scripts/check-csp.mjs"
   },
