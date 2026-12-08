@@ -27,6 +27,9 @@ import { findTextModelConflicts, resolveTextModelConflicts, type ConflictChoice,
 import { ExportEngine } from './engine/exportEngine';
 import { handleSaveConflict } from './engine/saveConflict';
 import { checkProjectData, readProjectFile, writeProjectFile } from './parser/project/projectFileIO';
+import { HistoryStore, type HistoryRecord } from './engine/history/historyStore';
+import { historyBackendFor, takeSnapshot } from './engine/history/projectHistory';
+import type { HistoryIpc } from './engine/history/historyBackend';
 import { version as appVersion } from '../package.json';
 import type {
   ProjectData,
@@ -65,7 +68,19 @@ interface ElectronAPI {
   saveProject(handle: string, data: string, sequence: number, revision: number): Promise<SaveOutcome>;
   releaseDocument(handle: string): Promise<void>;
   getRecentProjects(): Promise<string[]>;
+  history: HistoryIpc;
 }
+
+const WRITER = { app: 'UML Studio', version: appVersion };
+
+/** Device history for this window: the desktop history folder, or this browser's storage (A08.01). */
+const history = (() => {
+  const { backend, unavailable } = historyBackendFor({
+    history: typeof window === 'undefined' ? undefined : window.electronAPI?.history,
+    storage: () => window.localStorage,
+  });
+  return { store: new HistoryStore(backend), unavailable };
+})();
 
 /** Tell the main process a handle is no longer used; failures do not matter. */
 function releaseDocument(document: DocumentRef | null): void {
@@ -282,7 +297,7 @@ const App: React.FC = () => {
     try {
       const api = window.electronAPI;
       const snapshot = workspace.documentSnapshot();
-      const serialized = writeProjectFile(snapshot.document, { app: 'UML Studio', version: appVersion });
+      const serialized = writeProjectFile(snapshot.document, WRITER);
       if (api) {
         const sequence = ++saveSequenceRef.current;
         const current = projectDocumentRef.current;
@@ -342,6 +357,21 @@ const App: React.FC = () => {
       setFileBusy(false);
     }
   }, []);
+
+  const handleRestoreRecord = useCallback(async (record: HistoryRecord) => {
+    const workspace = workspaceRef.current;
+    if (!workspace) throw new Error('No project is open');
+    const content = await history.store.read(workspace.projectId, record.id);
+    const read = readProjectFile(content, { createId: () => workspace.projectId, checkFileSize: false });
+    if (!read.success) throw new Error(`This snapshot cannot be restored: ${read.errors.slice(0, 3).map((error) => error.message).join('; ')}`);
+    await takeSnapshot(history.store, workspace, 'pre-restore', `Before restoring "${record.description || record.createdAt}"`, WRITER);
+    const problem = replaceProject(read.data.project, projectDocumentRef.current, workspace.projectId);
+    // The dialog stays open and shows why; the current project is untouched.
+    if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
+    workspaceRef.current?.markUnsaved();
+    setHistoryOpen(false);
+    setFileNotice({ text: 'Snapshot restored. Save to update your project file.' });
+  }, [replaceProject]);
 
   // A03.09: the open waits here while the user chooses between stored text and diagram.
   const [conflictReview, setConflictReview] = useState<{
@@ -599,17 +629,18 @@ const App: React.FC = () => {
       {createMode && <CreateDialog mode={createMode} tree={projectStore.tree} onCancel={() => setCreateMode(null)} onCreate={handleCreate} />}
       {conflictReview && <ConflictDialog conflicts={conflictReview.conflicts}
         onCancel={() => conflictReview.decide(null)} onOpen={(choices) => conflictReview.decide(choices)} />}
-      {historyOpen && projectData && <HistoryDialog project={projectData}
-        getSnapshot={() => workspaceRef.current!.snapshot().project}
+      {historyOpen && projectData && workspaceRef.current && <HistoryDialog
+        store={history.store}
+        unavailable={history.unavailable}
+        projectId={workspaceRef.current.projectId}
+        legacy={projectData.metadata}
         onClose={() => setHistoryOpen(false)}
-        onRestore={(project) => {
-          const problem = replaceProject(project, projectDocumentRef.current, workspaceRef.current?.projectId);
-          // The dialog stays open and shows why; the current project is untouched.
-          if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
-          workspaceRef.current?.markUnsaved();
-          setHistoryOpen(false);
-          setFileNotice({ text: 'Snapshot restored. Save to update your project file.' });
-        }} />}
+        onCreate={async (description) => {
+          const workspace = workspaceRef.current;
+          if (!workspace) throw new Error('No project is open');
+          await takeSnapshot(history.store, workspace, 'manual', description, WRITER);
+        }}
+        onRestore={handleRestoreRecord} />}
       {/* Menu bar */}
       <div className="app-menubar">
         <div className="app-brand" title="UML Studio">
