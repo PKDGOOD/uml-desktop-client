@@ -31,4 +31,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getRecentProjects(): Promise<string[]> {
     return ipcRenderer.invoke('ipc:get-recent-projects');
   },
+  // Device history entries (A08.01), named by key inside the app's history folder.
+  history: {
+    read(key: string): Promise<string | null> { return ipcRenderer.invoke('ipc:history-read', key); },
+    write(key: string, content: string): Promise<void> { return ipcRenderer.invoke('ipc:history-write', key, content); },
+    remove(key: string): Promise<void> { return ipcRenderer.invoke('ipc:history-remove', key); },
+    move(from: string, to: string): Promise<void> { return ipcRenderer.invoke('ipc:history-move', from, to); },
+    list(prefix: string): Promise<{ key: string; bytes: number }[]> { return ipcRenderer.invoke('ipc:history-list', prefix); },
+  },
 });

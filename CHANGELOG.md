@@ -14,6 +14,10 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - `parseDSLWithSpans` reports where each element, member and connector sits in the DSL text (UTF-16 offsets), the groundwork for edits that change only the affected text.
 - Inspector and canvas edits to one element (rename, stereotype, visibility, members, move, resize) change only the affected part of the DSL text, so comments, spacing and untouched members stay.
 - Synthetic five-type fixtures, explicit known-failure regressions, reference engine measurements and a macOS packaged save/restart/open smoke harness.
+- Device history store keyed by the project ID: snapshots are kept in the app's user data folder on the desktop (localStorage in the browser) with a checksum each, and snapshots from earlier builds are copied in without changing the originals.
+- Bounded device history: two recovery checkpoints and 20 automatic snapshots per project, 500 MiB in total. Manual snapshots and the latest checkpoint are never removed automatically; when only they are left, the new snapshot is refused with the storage numbers instead.
+- Damaged history is reported and set aside unchanged instead of looking like empty history: a broken index is rebuilt from the snapshots, and a snapshot whose checksum no longer matches cannot be restored.
+- Recovery checkpoints: about a second after an edit (and at least every second during continuous typing) the open project, including invalid text drafts, is stored in device history; the status bar shows the last recovery point, or **Recovery unavailable** with a Retry button when storing fails. Unapplied property-form input is labeled **Not applied**.
 
 ### Changed
 
@@ -33,6 +37,10 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - `npm run notices:packaged` checks the license notices inside a built package against the lockfile and the packaged Electron runtime.
 - Re-audit dependencies after the upgrades: `cross-spawn` refreshed to 7.1.2; newer advisories in Monaco's bundled DOMPurify and the packager's `tar` are recorded as not reachable until upstream releases fix them.
 - Update Konva to 10.11.0, @vitejs/plugin-react to 6.3.0, Vitest to 5.1.2 and actions/setup-node to 7.1.0.
+- History lists snapshots by type (manual, before deletion, before restore, before conflict, recovery checkpoint) with an optional description, time and size, says where it is stored, and reports damaged history instead of showing it as empty.
+- Restoring a snapshot checks it first, then stores the current work as a Before restore snapshot; if either step fails nothing changes. The restored version opens as unsaved with a fresh undo history.
+- Deleting a folder or diagram lists what will be deleted and stores a snapshot of the whole project first; if the snapshot cannot be stored, nothing is deleted. History offers it as **Restore before deletion**.
+- In the browser, recovery data is kept in this browser's site storage with a smaller budget; when the browser's storage is full or refused, the app says recovery is unavailable instead of claiming it, and the last stored draft is kept.
 
 ### Known issues
 - Class associations, aggregations and compositions show From and To multiplicity fields in the connection form; invalid ranges are refused before anything changes.
