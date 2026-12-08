@@ -40,7 +40,11 @@ function collectNames(nodes: ProjectTreeNode[], result = new Map<string, string>
 /** Owns drafts and history independently of which tab is currently visible. */
 export class ProjectSession {
   project: ProjectData;
-  readonly projectId: string;
+  /** Durable project identity; Save As gives the copy a new one (A07.02). */
+  get projectId(): string {
+    return this.identity;
+  }
+  private identity: string;
   revision = 0;
   private savedRevision = 0;
   private sessions = new Map<string, DiagramSession>();
@@ -48,7 +52,7 @@ export class ProjectSession {
 
   constructor(project: ProjectData, private readonly onChange: () => void, options: ProjectSessionOptions = {}) {
     this.project = structuredClone(project);
-    this.projectId = options.projectId ?? crypto.randomUUID();
+    this.identity = options.projectId ?? crypto.randomUUID();
   }
 
   /** Syntax and rule errors of a diagram's current text; empty when the text is valid. */
@@ -273,6 +277,16 @@ export class ProjectSession {
     this.project = { ...this.project, metadata: { ...this.project.metadata, updatedAt } };
     this.onChange();
     return true;
+  }
+
+  /**
+   * The session now edits a copy saved under a new identity (A07.02). The
+   * diagrams, drafts and undo history carry over; only the project ID changes.
+   */
+  adoptIdentity(projectId: string): void {
+    if (this.disposed) return;
+    this.identity = projectId;
+    this.onChange();
   }
 
   /** After this the session ignores late timers and callbacks, and refuses every edit. */

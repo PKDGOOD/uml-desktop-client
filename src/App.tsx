@@ -260,7 +260,7 @@ const App: React.FC = () => {
     } finally { fileBusyRef.current = false; setFileBusy(false); }
   }, [resolvePendingForm]);
 
-  const handleSaveProject = useCallback(async () => {
+  const handleSaveProject = useCallback(async (mode: 'save' | 'save-as' = 'save') => {
     const files = filesRef.current!;
     // A save requested while another runs is queued by ProjectFiles; Open and Export block it.
     if (!workspaceRef.current || (fileBusyRef.current && !files.saving)) return;
@@ -269,7 +269,7 @@ const App: React.FC = () => {
     setFileBusy(true);
     setFileNotice({ text: 'Saving project…' });
     try {
-      const result = await files.save();
+      const result = await (mode === 'save-as' ? files.saveAs() : files.save());
       setFileNotice(saveNotice(result));
     } finally {
       if (!files.saving) {
@@ -415,7 +415,7 @@ const App: React.FC = () => {
       const key = event.key.toLowerCase();
       if (key === 's' || key === 'o') {
         event.preventDefault();
-        if (key === 's') void handleSaveProject();
+        if (key === 's') void handleSaveProject(event.shiftKey ? 'save-as' : 'save');
         else void handleOpenProject();
         return;
       }
@@ -556,7 +556,9 @@ const App: React.FC = () => {
         <button onClick={() => setCreateMode('diagram')} disabled={fileBusy} className="menu-button">+ Diagram</button>
         <button onClick={handleExamples} disabled={fileBusy} className="menu-button">Examples</button>
         <button onClick={handleOpenProject} disabled={fileBusy} title="Open project (Cmd/Ctrl+O)" className="menu-button">Open</button>
-        <button onClick={handleSaveProject} disabled={fileBusy} title="Save project (Cmd/Ctrl+S)" className="menu-button">{fileBusy ? 'Working…' : 'Save'}</button>
+        <button onClick={() => handleSaveProject()} disabled={fileBusy} title="Save project (Cmd/Ctrl+S)" className="menu-button">{fileBusy ? 'Working…' : 'Save'}</button>
+        {window.electronAPI && <button onClick={() => handleSaveProject('save-as')} disabled={fileBusy}
+          title="Save a copy as a separate project (Cmd/Ctrl+Shift+S)" className="menu-button">Save As…</button>}
         <button
           onClick={handleUndo}
           disabled={!activeSession?.history.canUndo()}

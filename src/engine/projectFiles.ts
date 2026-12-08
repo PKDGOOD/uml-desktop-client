@@ -35,6 +35,8 @@ export interface NativeProjectFiles {
 /** What a save needs from the project session. */
 export interface SaveTarget {
   readonly dirty: boolean;
+  readonly projectId: string;
+  adoptIdentity(projectId: string): void;
   readonly project: { metadata: { name: string } };
   documentSnapshot(): SessionSnapshot;
   markSaved(revision: number, updatedAt: string): boolean;
@@ -60,6 +62,8 @@ export interface ProjectFilesOptions {
   /** Browser fallback: asks the browser to download the file. */
   download(data: string, projectName: string): void;
   serialize(document: ProjectDocument): string;
+  /** New project IDs for Save As copies. */
+  createId?(): string;
   /** Told whenever the destination changes, for display. */
   onDocumentChange?(document: DocumentRef | null): void;
 }
@@ -71,6 +75,7 @@ export class ProjectFiles {
   private sequence = 0;
   private running: Promise<SaveResult> | null = null;
   private queued: Promise<SaveResult> | null = null;
+  private queuedMode: 'save' | 'save-as' = 'save';
 
   constructor(private readonly options: ProjectFilesOptions) {}
 
@@ -78,9 +83,9 @@ export class ProjectFiles {
     return this.destination;
   }
 
-  /** True while a save request is waiting for its answer. */
+  /** True while a save request is running or waiting to run. */
   get saving(): boolean {
-    return this.running !== null;
+    return this.running !== null || this.queued !== null;
   }
 
   /** The project now being edited and the file it came from, if any. */
@@ -96,25 +101,43 @@ export class ProjectFiles {
    * later request carries the later edits. Requests made during that wait share it.
    */
   save(): Promise<SaveResult> {
-    if (!this.running) return this.start();
-    if (!this.queued) {
-      this.queued = this.running.then(() => {
-        this.queued = null;
-        return this.start();
-      });
-    }
-    return this.queued;
+    return this.enqueue('save');
   }
 
-  private start(): Promise<SaveResult> {
-    const running: Promise<SaveResult> = this.write().finally(() => {
+  /**
+   * Saves a copy to a newly chosen file (A07.02). When the project already has
+   * a file, the copy gets a new project identity, so it is a separate project
+   * with its own device history; the original file is not touched. Only a
+   * successful write switches the destination and identity; cancel or failure
+   * keeps both. Waits for earlier requests first.
+   */
+  saveAs(): Promise<SaveResult> {
+    return this.enqueue('save-as');
+  }
+
+  /** Requests run strictly one after another; a waiting plain save absorbs later ones. */
+  private enqueue(mode: 'save' | 'save-as'): Promise<SaveResult> {
+    if (!this.running && !this.queued) return this.start(mode);
+    if (mode === 'save' && this.queued && this.queuedMode === 'save') return this.queued;
+    const after = this.queued ?? this.running!;
+    const next: Promise<SaveResult> = after.then(() => {
+      if (this.queued === next) this.queued = null;
+      return this.start(mode);
+    });
+    this.queued = next;
+    this.queuedMode = mode;
+    return next;
+  }
+
+  private start(mode: 'save' | 'save-as'): Promise<SaveResult> {
+    const running: Promise<SaveResult> = this.write(mode).finally(() => {
       if (this.running === running) this.running = null;
     });
     this.running = running;
     return running;
   }
 
-  private async write(): Promise<SaveResult> {
+  private async write(mode: 'save' | 'save-as'): Promise<SaveResult> {
     const target = this.target;
     if (!target) return { status: 'failed', message: 'No project is open.' };
     try {
@@ -130,11 +153,15 @@ export class ProjectFiles {
       const current = this.destination;
       let outcome: SaveOutcome;
       let written: DocumentRef;
-      if (current) {
+      if (current && mode === 'save') {
         outcome = await native.saveProject(current.handle, data, sequence, snapshot.revision);
         written = current;
       } else {
-        const saved = await native.saveProjectAs(target.project.metadata.name, data, sequence, snapshot.revision);
+        // A copy of a project that already has a file is a new project (P-06).
+        const identity = current ? this.newId() : target.projectId;
+        snapshot.document.project.id = identity;
+        const copy = identity === target.projectId ? data : this.options.serialize(snapshot.document);
+        const saved = await native.saveProjectAs(target.project.metadata.name, copy, sequence, snapshot.revision);
         if (!saved) return { status: 'canceled' };
         written = { handle: saved.handle, name: saved.name };
         // The project may have been replaced while the dialog was open.
@@ -142,7 +169,10 @@ export class ProjectFiles {
           this.release(written);
           return { status: 'stale' };
         }
+        // The new file exists now: the session edits it from here on.
+        if (this.destination && this.destination.handle !== written.handle) this.release(this.destination);
         this.setDestination(written);
+        if (identity !== target.projectId) target.adoptIdentity(identity);
         outcome = saved.saved;
       }
       if (this.target !== target) return { status: 'stale' };
@@ -163,6 +193,10 @@ export class ProjectFiles {
     } catch (error) {
       return { status: 'failed', message: (error as Error).message };
     }
+  }
+
+  private newId(): string {
+    return this.options.createId?.() ?? crypto.randomUUID();
   }
 
   private setDestination(document: DocumentRef | null): void {

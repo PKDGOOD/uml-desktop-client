@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createProject } from './projectFactory';
 import { ProjectSession } from './projectSession';
 import { ProjectFiles, saveNotice, type NativeProjectFiles, type SaveOutcome } from './projectFiles';
-import { writeProjectFile } from '../parser/project/projectFileIO';
+import { readProjectFile, writeProjectFile } from '../parser/project/projectFileIO';
 
 interface Call { kind: 'save' | 'save-as'; data: string; sequence: number; revision: number; resolve: (value: unknown) => void; reject: (error: Error) => void }
 
@@ -27,9 +27,11 @@ function fakeNative() {
 function setup(document: { handle: string; name: string } | null = { handle: 'opened', name: 'a.uml.json' }) {
   const bridge = fakeNative();
   const download = vi.fn();
+  let ids = 0;
   const files = new ProjectFiles({
     native: bridge.native,
     download,
+    createId: () => `copy-${++ids}`,
     serialize: (doc) => writeProjectFile(doc, { app: 'UML Studio', version: 'test' }),
   });
   const session = new ProjectSession(createProject('Saving'), vi.fn());
@@ -152,5 +154,96 @@ describe('A07.03 browser download requests', () => {
     expect(await files.save()).toEqual({ status: 'download-requested', dirty: true });
     expect(download).toHaveBeenCalledWith('{}', 'Browser');
     expect(session.dirty).toBe(true);
+  });
+});
+
+describe('A07.02 Save As forks the project', () => {
+  const reopen = (data: string) => {
+    const opened = readProjectFile(data, { createId: () => 'unused' });
+    if (!opened.success) throw new Error(opened.errors[0].message);
+    return opened.data;
+  };
+
+  it('writes a copy with a new identity and switches to it only after success', async () => {
+    const { files, session, calls, ack, answerAs, released } = setup();
+    const original = session.projectId;
+    const first = files.save();
+    await flush();
+    calls[0].resolve(ack(calls[0]));
+    await first;
+
+    session.markUnsaved();
+    const copying = files.saveAs();
+    await flush();
+    expect(calls[1].kind).toBe('save-as');
+    expect(session.projectId).toBe(original); // nothing switches before the answer
+    expect(files.document?.handle).toBe('opened');
+    answerAs(calls[1]);
+    expect(await copying).toEqual({ status: 'saved', dirty: false });
+    expect(session.projectId).toBe('copy-1');
+    expect(files.document?.handle).toBe('handle-1');
+    expect(released).toEqual(['opened']);
+
+    // Both files reopen; same diagrams, different project identities.
+    const before = reopen(calls[0].data);
+    const copy = reopen(calls[1].data);
+    expect(before.projectId).toBe(original);
+    expect(copy.projectId).toBe('copy-1');
+    expect(Object.keys(copy.project.diagrams)).toEqual(Object.keys(before.project.diagrams));
+
+    // Later saves go to the copy under its identity.
+    const next = files.save();
+    await flush();
+    expect(calls[2].kind).toBe('save');
+    expect(reopen(calls[2].data).projectId).toBe('copy-1');
+    calls[2].resolve(ack(calls[2]));
+    await next;
+  });
+
+  it('keeps the original identity, destination and unsaved state when canceled or failed', async () => {
+    const { files, session, calls, released } = setup();
+    const original = session.projectId;
+    const canceled = files.saveAs();
+    await flush();
+    calls[0].resolve(null);
+    expect(await canceled).toEqual({ status: 'canceled' });
+    const failed = files.saveAs();
+    await flush();
+    calls[1].reject(new Error('permission denied'));
+    expect((await failed).status).toBe('failed');
+    expect(session.projectId).toBe(original);
+    expect(files.document?.handle).toBe('opened');
+    expect(session.dirty).toBe(true);
+    expect(released).toEqual([]);
+  });
+
+  it('keeps the identity when the project never had a file', async () => {
+    const { files, session, calls, answerAs } = setup(null);
+    const original = session.projectId;
+    const saving = files.saveAs();
+    await flush();
+    answerAs(calls[0]);
+    await saving;
+    expect(session.projectId).toBe(original);
+    expect(reopen(calls[0].data).projectId).toBe(original);
+  });
+
+  it('waits for a running save before asking for the copy', async () => {
+    const { files, calls, ack, answerAs } = setup();
+    const saving = files.save();
+    const copying = files.saveAs();
+    const after = files.save();
+    await flush();
+    expect(calls.map((call) => call.kind)).toEqual(['save']);
+    calls[0].resolve(ack(calls[0]));
+    await saving;
+    await flush();
+    expect(calls.map((call) => call.kind)).toEqual(['save', 'save-as']);
+    answerAs(calls[1]);
+    await copying;
+    await flush();
+    expect(calls.map((call) => call.kind)).toEqual(['save', 'save-as', 'save']);
+    calls[2].resolve(ack(calls[2]));
+    expect((await after).status).toBe('saved');
   });
 });
