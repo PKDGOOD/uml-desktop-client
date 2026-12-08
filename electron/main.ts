@@ -6,6 +6,7 @@ import { DocumentService } from './documentService';
 import { DocumentHandles } from './documentHandles';
 import { appUrlMatcher, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
 import { CLOSE_BUTTONS, SAVE_BEFORE_CLOSE, UNLOAD_BUTTONS, closeDecision, registerCloseHandlers } from './closeGuard';
+import { HistoryFileStorage, registerHistoryHandlers } from './historyStorage';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -85,6 +86,8 @@ app.whenReady().then(() => {
   registerCloseHandlers(callerPolicy, (id) => {
     for (const win of BrowserWindow.getAllWindows()) if (win.webContents.id === id) win.close();
   }, ipcMain as unknown as IpcRegistrar);
+  // A08.01: device history lives in the app's own user data folder, keyed by project ID.
+  registerHistoryHandlers(callerPolicy, new HistoryFileStorage(path.join(app.getPath('userData'), 'history')));
   createWindow();
 });
 

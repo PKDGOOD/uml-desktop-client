@@ -30,6 +30,13 @@ import { ProjectFiles, saveNotice, type DocumentRef, type NativeProjectFiles, ty
 import { guardLeave, type LeaveChoice } from './engine/leaveGuard';
 import { UnsavedChangesDialog } from './components/project/UnsavedChangesDialog';
 import { checkProjectData, writeProjectFile } from './parser/project/projectFileIO';
+import { DeleteNodeDialog } from './components/project/DeleteNodeDialog';
+import { deleteWithProtection, deletionImpact, type DeletionImpact } from './engine/history/protectedDelete';
+import { HistoryStore, type HistoryRecord } from './engine/history/historyStore';
+import { checkpointCapture, historyBackendFor, takeSnapshot } from './engine/history/projectHistory';
+import { prepareRestore } from './engine/history/restoreSnapshot';
+import { RecoveryCheckpoints, type RecoveryState } from './engine/history/recoveryCheckpoints';
+import type { HistoryIpc, HistoryLocation } from './engine/history/historyBackend';
 import { version as appVersion } from '../package.json';
 import type {
   ProjectData,
@@ -56,7 +63,19 @@ interface ElectronAPI extends NativeProjectFiles {
   onSaveBeforeClose(callback: () => void): () => void;
   /** Closes the window; it asks again if the project became unsaved meanwhile. */
   closeWindow(): Promise<void>;
+  history: HistoryIpc;
 }
+
+const WRITER = { app: 'UML Studio', version: appVersion };
+
+/** Device history for this window: the desktop history folder, or this browser's storage (A08.01). */
+const history = (() => {
+  const { backend, retention, unavailable } = historyBackendFor({
+    history: typeof window === 'undefined' ? undefined : window.electronAPI?.history,
+    storage: () => window.localStorage,
+  });
+  return { store: new HistoryStore(backend, { retention }), unavailable };
+})();
 
 /** Tell the main process a handle is no longer used; failures do not matter. */
 function releaseDocument(document: DocumentRef | null): void {
@@ -83,7 +102,7 @@ const App: React.FC = () => {
   filesRef.current ??= new ProjectFiles({
     native: window.electronAPI,
     download: downloadProject,
-    serialize: (document) => writeProjectFile(document, { app: 'UML Studio', version: appVersion }),
+    serialize: (document) => writeProjectFile(document, WRITER),
     onDocumentChange: setProjectDocument,
   });
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
@@ -101,6 +120,11 @@ const App: React.FC = () => {
   const [projectGeneration, setProjectGeneration] = useState(0);
   const [fileNotice, setFileNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const workspaceRef = useRef<ProjectSession | null>(null);
+  // A08.04: recovery checkpoints of the open session, shown apart from file status.
+  const checkpointsRef = useRef<RecoveryCheckpoints | null>(null);
+  const [recovery, setRecovery] = useState<RecoveryState>({ status: 'idle' });
+  // A08.09: a pending folder/diagram deletion, bound to the session it was asked for.
+  const [deletion, setDeletion] = useState<{ impact: DeletionImpact; session: ProjectSession; busy: boolean; error?: string } | null>(null);
   const fileBusyRef = useRef(false);
   // Open, Export and Save can nest (Save from the unsaved-changes question during Open).
   const busyCountRef = useRef(0);
@@ -137,6 +161,7 @@ const App: React.FC = () => {
   const refreshWorkspace = useCallback(() => {
     const workspace = workspaceRef.current;
     if (!workspace) return;
+    checkpointsRef.current?.notify(workspace.revision);
     const store = useProjectStore.getState();
     setProjectData(workspace.project);
     store.setMetadata(workspace.project.metadata);
@@ -177,8 +202,16 @@ const App: React.FC = () => {
     }
     const project = checked.data.project;
     workspaceRef.current?.dispose();
-    const workspace = new ProjectSession(project, refreshWorkspace, { projectId });
-    workspaceRef.current = workspace;
+    checkpointsRef.current?.dispose();
+    setDeletion(null);
+    const session = new ProjectSession(project, refreshWorkspace, { projectId });
+    workspaceRef.current = session;
+    checkpointsRef.current = new RecoveryCheckpoints({
+      store: history.store,
+      unavailable: history.unavailable,
+      onState: setRecovery,
+      capture: () => checkpointCapture(session, WRITER),
+    });
     setProjectGeneration((generation) => generation + 1);
     const store = useProjectStore.getState();
     store.reset();
@@ -186,7 +219,7 @@ const App: React.FC = () => {
     if (firstId) store.openDiagram(firstId);
     // A07.08: the old handle is released, and saves still pending for the old
     // project can no longer mark this one saved or give it a destination.
-    filesRef.current!.attach(workspace, document);
+    filesRef.current!.attach(session, document);
     formGuardRef.current = null;
     setRestoreSelection(undefined);
     setSelectedElement(null);
@@ -198,7 +231,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     replaceProject(createProject('Untitled Project'), null);
-    return () => workspaceRef.current?.dispose();
+    return () => { workspaceRef.current?.dispose(); checkpointsRef.current?.dispose(); };
   }, [replaceProject]);
 
   // Observe the actual panel, including splitter drags and view-mode changes.
@@ -343,6 +376,21 @@ const App: React.FC = () => {
     if (!(await resolvePendingForm())) return;
     await runSave(mode);
   }, [resolvePendingForm, runSave]);
+
+  // A08.07: the current work is stored as a pre-restore snapshot before anything is replaced.
+  const handleRestoreRecord = useCallback(async (record: HistoryRecord) => {
+    const workspace = workspaceRef.current;
+    if (!workspace) throw new Error('No project is open');
+    const { project } = await prepareRestore(history.store, workspace, record, WRITER);
+    if (workspaceRef.current !== workspace) throw new Error('The project changed while restoring; nothing was restored.');
+    // A new session: undo history starts empty instead of mixing the two documents.
+    const problem = replaceProject(project, filesRef.current!.document, workspace.projectId);
+    // The dialog stays open and shows why; the current project is untouched.
+    if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
+    workspaceRef.current?.markUnsaved();
+    setHistoryOpen(false);
+    setFileNotice({ text: 'Snapshot restored as unsaved changes. Your previous work is in History (Before restore). Save to update your project file.' });
+  }, [replaceProject]);
 
   // A03.09: the open waits here while the user chooses between stored text and diagram.
   const [conflictReview, setConflictReview] = useState<{
@@ -536,6 +584,35 @@ const App: React.FC = () => {
     workspaceRef.current?.setTree(tree);
   }, []);
 
+  // A08.09: a folder/diagram is deleted only after a pre-delete snapshot is stored.
+  const handleDeleteRequest = useCallback((nodeId: string) => {
+    void (async () => {
+      if (fileBusyRef.current || !(await resolvePendingForm())) return;
+      const workspace = workspaceRef.current;
+      const impact = workspace ? deletionImpact(workspace, nodeId) : null;
+      if (impact && workspace) setDeletion({ impact, session: workspace, busy: false });
+    })();
+  }, [resolvePendingForm]);
+  const confirmDeletion = useCallback(async () => {
+    const workspace = workspaceRef.current;
+    if (!workspace || !deletion) return;
+    // The dialog belongs to the project it was opened for; another project may have replaced it.
+    if (deletion.session !== workspace) {
+      setDeletion(null);
+      setFileNotice({ text: 'Nothing was deleted: a different project is open now.', error: true });
+      return;
+    }
+    setDeletion({ ...deletion, busy: true, error: undefined });
+    try {
+      const { impact } = await deleteWithProtection(history.store, workspace, deletion.impact.nodeId, WRITER, { unavailable: history.unavailable });
+      if (workspaceRef.current !== workspace) return;
+      setDeletion(null);
+      setFileNotice({ text: `Deleted ${impact.kind} "${impact.name}". History → Restore before deletion brings the project back as it was.` });
+    } catch (error) {
+      setDeletion({ ...deletion, busy: false, error: (error as Error).message });
+    }
+  }, [deletion]);
+
   const handlePropertyChange = useCallback((elementId: string, properties: Partial<ElementProperties>) => {
     return applyCanvasChange({ type: 'element-update', elementId, properties });
   }, [applyCanvasChange]);
@@ -579,17 +656,22 @@ const App: React.FC = () => {
       {createMode && <CreateDialog mode={createMode} tree={projectStore.tree} onCancel={() => setCreateMode(null)} onCreate={handleCreate} />}
       {conflictReview && <ConflictDialog conflicts={conflictReview.conflicts}
         onCancel={() => conflictReview.decide(null)} onOpen={(choices) => conflictReview.decide(choices)} />}
-      {historyOpen && projectData && <HistoryDialog project={projectData}
-        getSnapshot={() => workspaceRef.current!.snapshot().project}
+      {deletion && <DeleteNodeDialog impact={deletion.impact} busy={deletion.busy} error={deletion.error}
+        onCancel={() => setDeletion(null)}
+        onDelete={() => { void confirmDeletion(); }}
+        onOpenHistory={() => { setDeletion(null); setHistoryOpen(true); }} />}
+      {historyOpen && projectData && workspaceRef.current && <HistoryDialog
+        store={history.store}
+        unavailable={history.unavailable}
+        projectId={workspaceRef.current.projectId}
+        legacy={projectData.metadata}
         onClose={() => setHistoryOpen(false)}
-        onRestore={(project) => {
-          const problem = replaceProject(project, filesRef.current!.document, workspaceRef.current?.projectId);
-          // The dialog stays open and shows why; the current project is untouched.
-          if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
-          workspaceRef.current?.markUnsaved();
-          setHistoryOpen(false);
-          setFileNotice({ text: 'Snapshot restored. Save to update your project file.' });
-        }} />}
+        onCreate={async (description) => {
+          const workspace = workspaceRef.current;
+          if (!workspace) throw new Error('No project is open');
+          await takeSnapshot(history.store, workspace, 'manual', description, WRITER);
+        }}
+        onRestore={handleRestoreRecord} />}
       {/* Menu bar */}
       <div className="app-menubar">
         <div className="app-brand" title="UML Studio">
@@ -668,6 +750,7 @@ const App: React.FC = () => {
             activeDiagramId={projectStore.activeDiagramId}
             onDiagramOpen={handleDiagramOpen}
             onTreeChange={handleTreeChange}
+            onDeleteRequest={handleDeleteRequest}
             onSearchResultClick={(diagramId) => handleDiagramOpen(diagramId)}
             diagramElements={diagramElements}
           />
@@ -748,6 +831,7 @@ const App: React.FC = () => {
         <span className="status-pill">Tool: {activeToolLabel}</span>
         <span className="app-spacer" />
         <span className="status-pill">{projectStore.dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
+        <RecoveryStatus state={recovery} location={history.store.location} onRetry={() => { void checkpointsRef.current?.retry(); }} />
         {dslErrors.length > 0 && (
           <span className="status-pill status-error">{dslErrors.length} DSL errors</span>
         )}
@@ -755,5 +839,26 @@ const App: React.FC = () => {
     </div>
   );
 };
+
+/** The last acknowledged recovery checkpoint, independent of file status (A08.04). */
+function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; location: HistoryLocation; onRetry: () => void }) {
+  if (state.status === 'unavailable') {
+    return <span className="status-pill status-error" title={state.reason}>Recovery unavailable</span>;
+  }
+  const time = state.acknowledged ? new Date(state.acknowledged.at).toLocaleTimeString() : null;
+  if (state.status === 'failed') {
+    return <span className="status-pill status-error" role="alert" title={state.error}>
+      Recovery unavailable{time ? ` (last ${time})` : ''}: {state.error} <button className="tree-action-button" onClick={onRetry}>Retry</button>
+    </span>;
+  }
+  // A08.10: a browser checkpoint is only as durable as this browser's site storage.
+  const where = location === 'browser' ? ' in this browser' : '';
+  const title = location === 'browser'
+    ? 'Kept in this browser\'s site storage, apart from your project file. Clearing site data or a private window removes it. Download the project to keep a file.'
+    : 'Kept on this device, apart from your project file.';
+  return <span className="status-pill" title={title}>
+    {time ? `Recovery point${where} ${time}` : 'No recovery point yet'}{state.status === 'idle' ? '' : ' …'}
+  </span>;
+}
 
 export default App;

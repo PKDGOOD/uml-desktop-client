@@ -47,3 +47,10 @@ describe('A05.07 parent choice', () => {
     expect(render(undefined)).not.toContain('element-parent');
   });
 });
+
+describe('A08.04 unapplied input label', () => {
+  it('shows no Not applied label while the form matches the element', () => {
+    const html = renderToStaticMarkup(createElement(PropertyPanel, { element, onPropertyChange: () => {} }));
+    expect(html).not.toContain('Not applied');
+  });
+});
