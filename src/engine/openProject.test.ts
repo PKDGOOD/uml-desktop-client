@@ -22,7 +22,7 @@ function steps(overrides: Partial<OpenSteps> = {}) {
   const calls = { activate: 0, leave: 0, review: 0, unsaved: 0 };
   const value: OpenSteps = {
     createId: () => 'new-id',
-    confirmLeave: async () => { calls.leave++; return true; },
+    confirmLeave: async () => { calls.leave++; return 'continue' as const; },
     askConflictChoices: async (conflicts) => {
       calls.review++;
       return Object.fromEntries(conflicts.map((conflict) => [conflict.diagramId, 'text' as const]));
@@ -55,8 +55,16 @@ describe('A07.06 an unsuccessful Open keeps the active workspace', () => {
   });
 
   it('keeps the project when the unsaved-changes question is canceled', async () => {
-    const { value, calls } = steps({ confirmLeave: async () => false });
+    const { value, calls } = steps({ confirmLeave: async () => 'stay' as const });
     expect(await openProjectContent(savedFile(), value)).toEqual({ status: 'kept' });
+    expect(calls.activate).toBe(0);
+  });
+
+  it('does not open a copy read before a save chosen in the unsaved-changes question', async () => {
+    // The save may have rewritten this very file; activating the older copy would revert it.
+    const { value, calls } = steps({ confirmLeave: async () => 'saved' as const });
+    const result = await openProjectContent(savedFile(), value);
+    expect(result.status).toBe('canceled');
     expect(calls.activate).toBe(0);
   });
 

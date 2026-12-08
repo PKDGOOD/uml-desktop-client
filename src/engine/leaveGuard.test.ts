@@ -27,7 +27,7 @@ describe('A07.04 protecting unsaved work before New, Open and close', () => {
   });
 
   it('Save continues only after a confirmed save with nothing newer unsaved', async () => {
-    expect(await guard('save').run()).toEqual({ proceed: true });
+    expect(await guard('save').run()).toEqual({ proceed: true, saved: true });
     const newer = await guard('save', { status: 'saved', dirty: true }).run();
     expect(newer.proceed).toBe(false);
   });
@@ -60,5 +60,12 @@ describe('A07.04 protecting unsaved work before New, Open and close', () => {
     expect(closeDecision(1)).toBe('close');
     expect(closeDecision(2)).toBe('stay');
     expect(closeDecision(-1)).toBe('stay');
+  });
+
+  it('a reload or navigation never takes the save-then-close path', () => {
+    // Its question is Keep editing / Leave without saving.
+    expect(closeDecision(0, false)).toBe('stay');
+    expect(closeDecision(1, false)).toBe('close');
+    expect(closeDecision(2, false)).toBe('stay');
   });
 });

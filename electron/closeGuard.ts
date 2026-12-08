@@ -15,10 +15,21 @@ export const SAVE_BEFORE_CLOSE = 'app:save-before-close';
 
 export const CLOSE_BUTTONS = ['Save', 'Don’t Save', 'Cancel'] as const;
 
+/**
+ * A reload or navigation also asks before unloading, but Save cannot carry on
+ * with it (the page would close the window instead), so that question only
+ * offers to stay and save first, or to leave without saving.
+ */
+export const UNLOAD_BUTTONS = ['Keep editing', 'Leave without saving'] as const;
+
 export type CloseDecision = 'save' | 'close' | 'stay';
 
-/** Maps the message box answer; anything unexpected keeps the window open. */
-export function closeDecision(button: number): CloseDecision {
+/**
+ * Maps the message box answer; anything unexpected keeps the page. `closing`
+ * is true only when a window close started this unload.
+ */
+export function closeDecision(button: number, closing = true): CloseDecision {
+  if (!closing) return button === 1 ? 'close' : 'stay';
   if (button === 0) return 'save';
   if (button === 1) return 'close';
   return 'stay';

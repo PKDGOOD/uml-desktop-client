@@ -226,15 +226,19 @@ const App: React.FC = () => {
 
   // A07.04: Save / Don't Save / Cancel before New, Open or Examples replace the project.
   const [leavePrompt, setLeavePrompt] = useState<{ action: string; resolve: (choice: LeaveChoice) => void } | null>(null);
-  const confirmLeave = useCallback(async (action: string): Promise<boolean> => {
+  const leaveProject = useCallback(async (action: string): Promise<'continue' | 'saved' | 'stay'> => {
     const decision = await guardLeave({
       isDirty: () => Boolean(workspaceRef.current?.dirty),
       ask: () => new Promise<LeaveChoice>((resolve) => setLeavePrompt({ action, resolve })),
       save: () => runSave('save'),
     });
-    if (!decision.proceed && decision.notice) setFileNotice(decision.notice);
-    return decision.proceed;
+    if (!decision.proceed) {
+      if (decision.notice) setFileNotice(decision.notice);
+      return 'stay';
+    }
+    return decision.saved ? 'saved' : 'continue';
   }, [runSave]);
+  const confirmLeave = useCallback(async (action: string) => (await leaveProject(action)) !== 'stay', [leaveProject]);
 
   // Closing the window: the main process asks Save / Don't Save / Cancel whenever
   // this handler prevents the unload, including for unapplied form input.
@@ -348,7 +352,7 @@ const App: React.FC = () => {
   const loadProjectContent = useCallback(async (content: string, document: DocumentRef | null): Promise<boolean> => {
     const result = await openProjectContent(content, {
       createId: () => crypto.randomUUID(),
-      confirmLeave: () => confirmLeave('open another project'),
+      confirmLeave: () => leaveProject('open another project'),
       askConflictChoices,
       activate: (project, projectId) => replaceProject(project, document, projectId),
       markUnsaved: () => workspaceRef.current?.markUnsaved(),
@@ -356,7 +360,7 @@ const App: React.FC = () => {
     if (result.status === 'kept') return false;
     setFileNotice({ text: result.notice, error: result.status === 'invalid' });
     return result.status === 'opened';
-  }, [askConflictChoices, confirmLeave, replaceProject]);
+  }, [askConflictChoices, leaveProject, replaceProject]);
 
   const handleOpenProject = useCallback(async () => {
     if (fileBusyRef.current) return;
@@ -368,6 +372,10 @@ const App: React.FC = () => {
     }
     beginBusy();
     try {
+      // Asked before the picker, so a save chosen here is on disk before the
+      // file is read (it may be the same file). The question is asked again
+      // after reading only if something changed while the picker was open.
+      if (!(await confirmLeave('open another project'))) return;
       const opened = await api.openProject();
       if (opened && !(await loadProjectContent(opened.content, { handle: opened.handle, name: opened.name }))) {
         releaseDocument(opened);
@@ -377,7 +385,7 @@ const App: React.FC = () => {
     } finally {
       endBusy();
     }
-  }, [beginBusy, endBusy, loadProjectContent, resolvePendingForm]);
+  }, [beginBusy, confirmLeave, endBusy, loadProjectContent, resolvePendingForm]);
 
   const handleBrowserFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];

@@ -14,8 +14,11 @@ import { findTextModelConflicts, resolveTextModelConflicts, type ConflictChoice,
 
 export interface OpenSteps {
   createId(): string;
-  /** A07.04: Save / Don't Save / Cancel for the active project; true to continue. */
-  confirmLeave(): Promise<boolean>;
+  /**
+   * A07.04: Save / Don't Save / Cancel for the active project. `saved` means
+   * the user saved first, which may have rewritten the very file being opened.
+   */
+  confirmLeave(): Promise<'continue' | 'saved' | 'stay'>;
   /** A03.09: one choice per conflicting diagram, or null when the user cancels. */
   askConflictChoices(conflicts: TextModelConflict[]): Promise<Record<string, ConflictChoice> | null>;
   /** Replaces the active project; returns why it refused, or null. Called at most once. */
@@ -36,7 +39,13 @@ export async function openProjectContent(content: string, steps: OpenSteps): Pro
     return { status: 'invalid', notice: `Could not open project: ${result.errors.map((error) => error.message).join('; ')}` };
   }
   // Asked after reading, so edits made while the picker or the read was pending are protected too.
-  if (!(await steps.confirmLeave())) return { status: 'kept' };
+  const leave = await steps.confirmLeave();
+  if (leave === 'stay') return { status: 'kept' };
+  // The file was read before that save; it may be the file just written, so
+  // opening this copy could revert the saved edits. Ask for a fresh Open.
+  if (leave === 'saved') {
+    return { status: 'canceled', notice: 'Project saved. Choose Open again to open the file; it was read before this save.' };
+  }
   const { projectId, migrated, invalidDrafts } = result.data;
   let { project } = result.data;
   const conflicts = findTextModelConflicts(project);

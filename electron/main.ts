@@ -5,7 +5,7 @@ import { registerRecentProjectsHandlers, rememberRecentProject } from './recentP
 import { DocumentService } from './documentService';
 import { DocumentHandles } from './documentHandles';
 import { appUrlMatcher, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
-import { CLOSE_BUTTONS, SAVE_BEFORE_CLOSE, closeDecision, registerCloseHandlers } from './closeGuard';
+import { CLOSE_BUTTONS, SAVE_BEFORE_CLOSE, UNLOAD_BUTTONS, closeDecision, registerCloseHandlers } from './closeGuard';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -43,16 +43,27 @@ function createWindow() {
     if (details.isMainFrame && !details.isSameDocument) documents.forget(contentsId);
   });
 
-  // A07.04: Save / Don't Save / Cancel. Save lets the renderer save and then
-  // close through ipc:close-window; a canceled or failed save keeps the window.
+  // A07.04: a window close asks Save / Don't Save / Cancel. Save lets the
+  // renderer save and then close through ipc:close-window; a canceled or failed
+  // save keeps the window. Any other unload (reload, navigation) only offers to
+  // stay or leave, because Save would close the window instead of continuing it.
+  let closing = false;
+  mainWindow.on('close', () => { closing = true; });
   mainWindow.webContents.on('will-prevent-unload', (event) => {
     if (!mainWindow) return;
-    const decision = closeDecision(dialog.showMessageBoxSync(mainWindow, {
+    const forClose = closing;
+    closing = false;
+    const decision = closeDecision(dialog.showMessageBoxSync(mainWindow, forClose ? {
       type: 'warning', title: 'Unsaved changes',
       message: 'Save your changes before closing?',
       detail: 'Your changes are lost if you close without saving.',
       buttons: [...CLOSE_BUTTONS], defaultId: 0, cancelId: 2,
-    }));
+    } : {
+      type: 'warning', title: 'Unsaved changes',
+      message: 'Leave this page without saving your changes?',
+      detail: 'Choose Keep editing to return to the project and save it.',
+      buttons: [...UNLOAD_BUTTONS], defaultId: 0, cancelId: 0,
+    }), forClose);
     if (decision === 'close') event.preventDefault();
     else if (decision === 'save') mainWindow.webContents.send(SAVE_BEFORE_CLOSE);
   });

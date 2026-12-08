@@ -19,8 +19,9 @@ export interface LeaveGuard {
   save(): Promise<SaveResult>;
 }
 
+/** `saved`: the action continues after a save the user chose in the question. */
 export type LeaveDecision =
-  | { proceed: true }
+  | { proceed: true; saved?: true }
   | { proceed: false; notice?: { text: string; error?: boolean } };
 
 export async function guardLeave(guard: LeaveGuard): Promise<LeaveDecision> {
@@ -29,7 +30,7 @@ export async function guardLeave(guard: LeaveGuard): Promise<LeaveDecision> {
   if (choice === 'cancel') return { proceed: false };
   if (choice === 'discard') return { proceed: true };
   const result = await guard.save();
-  if (result.status === 'saved' && !result.dirty) return { proceed: true };
+  if (result.status === 'saved' && !result.dirty) return { proceed: true, saved: true };
   if (result.status === 'saved') {
     return { proceed: false, notice: { text: 'Saved, but newer edits are still unsaved, so the project was kept open.', error: true } };
   }
