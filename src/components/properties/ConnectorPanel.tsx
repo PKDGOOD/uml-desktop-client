@@ -135,6 +135,7 @@ export const ConnectorPanel: React.FC<ConnectorPanelProps> = ({
 
         <div className="form-actions">
           {problem && <div className="form-error" role="alert" tabIndex={-1} ref={alertRef}>{problem}</div>}
+          {dirty && <div className="panel-note" role="status">Not applied: these changes are not in the project, Save or recovery until you apply them.</div>}
           <button className="panel-button" onClick={() => { apply(); }} disabled={!dirty}>Apply</button>
           <button className="panel-button" onClick={discard} disabled={!dirty}>Cancel</button>
         </div>

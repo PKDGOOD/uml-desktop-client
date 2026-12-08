@@ -5,6 +5,7 @@ import { registerRecentProjectsHandlers, rememberRecentProject } from './recentP
 import { DocumentService } from './documentService';
 import { DocumentHandles } from './documentHandles';
 import { appUrlMatcher, type CallerPolicy } from './ipcPolicy';
+import { HistoryFileStorage, registerHistoryHandlers } from './historyStorage';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -67,6 +68,8 @@ function createWindow() {
 app.whenReady().then(() => {
   registerFileIOHandlers(callerPolicy, documents);
   registerRecentProjectsHandlers(callerPolicy);
+  // A08.01: device history lives in the app's own user data folder, keyed by project ID.
+  registerHistoryHandlers(callerPolicy, new HistoryFileStorage(path.join(app.getPath('userData'), 'history')));
   createWindow();
 });
 
