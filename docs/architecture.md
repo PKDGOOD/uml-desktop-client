@@ -39,7 +39,7 @@ Desktop: `App → preload → IPC → fileIO → atomicWrite`. Browser: file inp
 
 History uses `VersionManager + localVersionStorage`. Snapshots stay in the local profile and are not included in `.uml.json` files. They are not automatic crash recovery or portable backups.
 
-Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present, and navigation and new windows are restricted (below); CSP is still roadmap work.
+Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present, navigation and new windows are restricted, and the built page has a Content Security Policy (both below).
 
 ### Privileged IPC boundary
 
@@ -71,6 +71,10 @@ Only registered channels exist, and a test keeps the preload's channel list equa
 - **External links.** An allow-list in the main process (`EXTERNAL_LINKS`: an exact `https` origin plus a path prefix, today the project repository) decides which pages may open in the user's browser. A main-frame navigation or `window.open` to an allowed URL is denied in the app and passed to `shell.openExternal` by the main process, after the allow-list is checked again. Subframes and redirects never reach the browser. The renderer has no IPC operation for opening links, so adding a link means changing the allow-list.
 
 Refusals are logged with the scheme and host only, never a path or query.
+
+### Content Security Policy
+
+The built page (`dist/index.html`) starts with a CSP `<meta>` tag written by the Vite plugin in `build/contentSecurityPolicy.ts` (A09.02); the packaged app loads the page from `file://`, which has no response headers. The policy is `default-src 'none'` plus: scripts and workers from the app's own files only (`'self'`, so no inline script, no `eval` or `new Function`, no `blob:`/`data:` scripts), styles from the app and inline (Monaco and the app insert `<style>` elements; styles cannot run code), images from the app, `data:` and `blob:`, the bundled font, and nothing for connect, frame, object, media, base URI or form targets. Monaco's editor worker is a bundled file and runs under `worker-src 'self'`. The dev server page has no policy: Vite's hot reload needs inline scripts and a websocket. `npm run csp:check` verifies the built page and bundle after every CI build; adding a source to the policy is a security review item.
 
 ## Build and development
 

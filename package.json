@@ -22,7 +22,8 @@
     "repo:check": "node scripts/check-repo.mjs",
     "notices": "node scripts/generate-notices.mjs",
     "notices:check": "node scripts/generate-notices.mjs --check",
-    "parser:check": "node scripts/check-parser-build.mjs"
+    "parser:check": "node scripts/check-parser-build.mjs",
+    "csp:check": "node scripts/check-csp.mjs"
   },
   "keywords": [
     "uml",
