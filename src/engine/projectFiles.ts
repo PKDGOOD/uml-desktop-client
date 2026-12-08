@@ -76,6 +76,7 @@ export class ProjectFiles {
   private running: Promise<SaveResult> | null = null;
   private queued: Promise<SaveResult> | null = null;
   private queuedMode: 'save' | 'save-as' = 'save';
+  private queuedTarget: SaveTarget | null = null;
 
   constructor(private readonly options: ProjectFilesOptions) {}
 
@@ -88,7 +89,13 @@ export class ProjectFiles {
     return this.running !== null || this.queued !== null;
   }
 
-  /** The project now being edited and the file it came from, if any. */
+  /**
+   * The project now being edited and the file it came from, if any (A07.08).
+   * The previous project's handle is released unless the new one keeps it (a
+   * restored snapshot), and anything still pending for the previous project
+   * settles as `stale`: it cannot mark the new project saved, give it a
+   * destination, or write it unasked.
+   */
   attach(target: SaveTarget, document: DocumentRef | null): void {
     if (this.destination && this.destination.handle !== document?.handle) this.release(this.destination);
     this.target = target;
@@ -117,29 +124,32 @@ export class ProjectFiles {
 
   /** Requests run strictly one after another; a waiting plain save absorbs later ones. */
   private enqueue(mode: 'save' | 'save-as'): Promise<SaveResult> {
-    if (!this.running && !this.queued) return this.start(mode);
-    if (mode === 'save' && this.queued && this.queuedMode === 'save') return this.queued;
+    const target = this.target;
+    if (!this.running && !this.queued) return this.start(mode, target);
+    if (mode === 'save' && this.queued && this.queuedMode === 'save' && this.queuedTarget === target) return this.queued;
     const after = this.queued ?? this.running!;
     const next: Promise<SaveResult> = after.then(() => {
       if (this.queued === next) this.queued = null;
-      return this.start(mode);
+      return this.start(mode, target);
     });
     this.queued = next;
     this.queuedMode = mode;
+    this.queuedTarget = target;
     return next;
   }
 
-  private start(mode: 'save' | 'save-as'): Promise<SaveResult> {
-    const running: Promise<SaveResult> = this.write(mode).finally(() => {
+  private start(mode: 'save' | 'save-as', target: SaveTarget | null): Promise<SaveResult> {
+    const running: Promise<SaveResult> = this.write(mode, target).finally(() => {
       if (this.running === running) this.running = null;
     });
     this.running = running;
     return running;
   }
 
-  private async write(mode: 'save' | 'save-as'): Promise<SaveResult> {
-    const target = this.target;
+  private async write(mode: 'save' | 'save-as', target: SaveTarget | null): Promise<SaveResult> {
     if (!target) return { status: 'failed', message: 'No project is open.' };
+    // A request queued for a project that has since been replaced is dropped.
+    if (this.target !== target) return { status: 'stale' };
     try {
       const snapshot = target.documentSnapshot();
       const data = this.options.serialize(snapshot.document);
@@ -191,6 +201,8 @@ export class ProjectFiles {
       target.markSaved(snapshot.revision, snapshot.document.project.updatedAt);
       return { status: 'saved', dirty: target.dirty };
     } catch (error) {
+      // A replaced project's handle is revoked; its failure is not the new project's.
+      if (this.target !== target) return { status: 'stale' };
       return { status: 'failed', message: (error as Error).message };
     }
   }

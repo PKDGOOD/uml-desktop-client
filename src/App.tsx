@@ -184,7 +184,11 @@ const App: React.FC = () => {
     store.reset();
     const firstId = Object.keys(project.diagrams)[0];
     if (firstId) store.openDiagram(firstId);
+    // A07.08: the old handle is released, and saves still pending for the old
+    // project can no longer mark this one saved or give it a destination.
     filesRef.current!.attach(workspace, document);
+    formGuardRef.current = null;
+    setRestoreSelection(undefined);
     setSelectedElement(null);
     setSelectedConnectorId(null);
     setActiveTool(null);

@@ -247,3 +247,64 @@ describe('A07.02 Save As forks the project', () => {
     expect((await after).status).toBe('saved');
   });
 });
+
+describe('A07.08 replacing the project clears what belonged to the old one', () => {
+  const replacement = () => {
+    const next = new ProjectSession(createProject('Next'), vi.fn());
+    next.markUnsaved();
+    return next;
+  };
+
+  it('releases the old handle and ignores the old save when it finishes', async () => {
+    const { files, calls, ack, released } = setup();
+    const saving = files.save();
+    await flush();
+    const next = replacement();
+    files.attach(next, null);
+    expect(released).toEqual(['opened']);
+    calls[0].resolve(ack(calls[0]));
+    expect(await saving).toEqual({ status: 'stale' });
+    expect(next.dirty).toBe(true);
+    expect(files.document).toBeNull();
+    expect(saveNotice({ status: 'stale' })).toBeNull();
+  });
+
+  it('drops a save queued for the old project instead of writing the new one', async () => {
+    const { files, calls, ack } = setup();
+    const first = files.save();
+    const queued = files.save();
+    await flush();
+    files.attach(replacement(), null);
+    calls[0].resolve(ack(calls[0]));
+    await first;
+    expect(await queued).toEqual({ status: 'stale' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('releases the file a pending first save created for the old project', async () => {
+    const { files, calls, answerAs, released } = setup(null);
+    const saving = files.save();
+    await flush();
+    files.attach(replacement(), null);
+    answerAs(calls[0]);
+    expect(await saving).toEqual({ status: 'stale' });
+    expect(released).toEqual(['handle-1']);
+    expect(files.document).toBeNull();
+  });
+
+  it('does not report the old project’s revoked handle as a failure of the new one', async () => {
+    const { files, calls } = setup();
+    const saving = files.save();
+    await flush();
+    files.attach(replacement(), null);
+    calls[0].reject(new Error('Refused: unknown document'));
+    expect(await saving).toEqual({ status: 'stale' });
+  });
+
+  it('keeps the handle when the replacement continues the same file (restored snapshot)', async () => {
+    const { files, released } = setup();
+    files.attach(replacement(), { handle: 'opened', name: 'a.uml.json' });
+    expect(released).toEqual([]);
+    expect(files.document?.handle).toBe('opened');
+  });
+});
