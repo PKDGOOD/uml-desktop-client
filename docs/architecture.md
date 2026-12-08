@@ -44,6 +44,10 @@ History is kept per project, keyed by `project.id` (ADR 0001 §3), in `HistorySt
 - Desktop: `ipcHistoryBackend` → `ipc:history-read|write|remove|move|list` → `HistoryFileStorage` (`electron/historyStorage.ts`), files under `<userData>/history`. Keys match `HISTORY_KEY_PATTERN`, so the renderer cannot name a path outside that folder; writes use `atomicWrite`.
 - Browser evaluation: `localStorageHistoryBackend`, keys prefixed `uml-studio:history:`.
 
+Retention (A08.02): two checkpoints and 20 automatic snapshots per project, 500 MiB in total (8 MiB in a browser). Manual snapshots and each project's latest checkpoint are never pruned; a write that would need them is refused with `HistoryQuotaError`. Damage (A08.03) is moved unchanged to `<project>/quarantine/` and reported; the index is rebuilt from record headers, and `read` checks each record's SHA-256.
+
+Writers: `RecoveryCheckpoints` (A08.04) stores a `checkpoint` within two seconds of an edit from `ProjectSession.recoverySnapshot()`, which reads unparsed keystrokes without committing them. `takeSnapshot` (`projectHistory.ts`) stores validated `manual` and `pre-*` snapshots and resolves only once stored; `prepareRestore` (A08.07) and `deleteWithProtection` (A08.09) call it before they change anything and stop when it fails.
+
 History stays on this device and is not included in `.uml.json` files. Snapshots made by builds before A08 (`VersionManager + localVersionStorage`, keyed by creation time and name) are copied in once by `legacyHistory.ts`; the originals are left in place.
 
 Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present; CSP/navigation hardening is still roadmap work.
@@ -79,7 +83,7 @@ Default Vite mode enables Electron main/preload and renderer plugins. `--mode br
 | `lazyLoader`, `lruCache` | Unit-tested, not used by App's project loading path |
 | `sharedElementRegistry` | Engine/tests exist; shared editing flow is not connected |
 | `SharedElementContextMenu` | Not used by the current canvas |
-| `VersionManager.diff` | Not exposed by History UI |
+| `VersionManager` | Read only to copy pre-A08 snapshots into device history (`legacyHistory.ts`); its diff is not exposed |
 | Recent-project IPC | Main process records dialog-approved paths; no recent-project picker UI |
 
 These modules are retained for review and future design. Unused older parsers/tokenizers and duplicate grammars were removed; Git history retains them.
