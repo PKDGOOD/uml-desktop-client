@@ -127,6 +127,8 @@ const App: React.FC = () => {
   // A08.04: recovery checkpoints of the open session, shown apart from file status.
   const checkpointsRef = useRef<RecoveryCheckpoints | null>(null);
   const [recovery, setRecovery] = useState<RecoveryState>({ status: 'idle' });
+  // A08.09: a pending folder/diagram deletion, bound to the session it was asked for.
+  const [deletion, setDeletion] = useState<{ impact: DeletionImpact; session: ProjectSession; busy: boolean; error?: string } | null>(null);
   const fileBusyRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Unapplied property-form input is settled before selection, tab, save or undo move on (A05.02).
@@ -192,6 +194,7 @@ const App: React.FC = () => {
     const project = checked.data.project;
     workspaceRef.current?.dispose();
     checkpointsRef.current?.dispose();
+    setDeletion(null);
     const session = new ProjectSession(project, refreshWorkspace, { projectId });
     workspaceRef.current = session;
     checkpointsRef.current = new RecoveryCheckpoints({
@@ -605,21 +608,27 @@ const App: React.FC = () => {
   }, []);
 
   // A08.09: a folder/diagram is deleted only after a pre-delete snapshot is stored.
-  const [deletion, setDeletion] = useState<{ impact: DeletionImpact; busy: boolean; error?: string } | null>(null);
   const handleDeleteRequest = useCallback((nodeId: string) => {
     void (async () => {
       if (fileBusyRef.current || !(await resolvePendingForm())) return;
       const workspace = workspaceRef.current;
       const impact = workspace ? deletionImpact(workspace, nodeId) : null;
-      if (impact) setDeletion({ impact, busy: false });
+      if (impact && workspace) setDeletion({ impact, session: workspace, busy: false });
     })();
   }, [resolvePendingForm]);
   const confirmDeletion = useCallback(async () => {
     const workspace = workspaceRef.current;
     if (!workspace || !deletion) return;
+    // The dialog belongs to the project it was opened for; another project may have replaced it.
+    if (deletion.session !== workspace) {
+      setDeletion(null);
+      setFileNotice({ text: 'Nothing was deleted: a different project is open now.', error: true });
+      return;
+    }
     setDeletion({ ...deletion, busy: true, error: undefined });
     try {
       const { impact } = await deleteWithProtection(history.store, workspace, deletion.impact.nodeId, WRITER, { unavailable: history.unavailable });
+      if (workspaceRef.current !== workspace) return;
       setDeletion(null);
       setFileNotice({ text: `Deleted ${impact.kind} "${impact.name}". History → Restore before deletion brings the project back as it was.` });
     } catch (error) {

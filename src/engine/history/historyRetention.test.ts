@@ -119,3 +119,38 @@ describe('retention in browser storage units (review fix)', () => {
     expect((await store.list('p')).records.map((record) => record.revision)).toEqual([6, 5]);
   });
 });
+
+describe('pruning rolled back when the new record cannot be stored (review fix)', () => {
+  it('keeps the pruned snapshot when the replacement write fails', async () => {
+    const backend = memoryHistoryBackend();
+    const store = new HistoryStore(backend, { now: clock(), retention: { automaticPerProject: 1 } });
+    const old = await put(store, 'p', 'pre-delete', 'old snapshot');
+    const realWrite = backend.write;
+    backend.write = async (key, content) => {
+      if (key.endsWith('.json') && !key.endsWith('index.json') && content.includes('too big')) throw new Error('quota');
+      return realWrite(key, content);
+    };
+    await expect(put(store, 'p', 'pre-delete', 'too big')).rejects.toThrow('quota');
+    backend.write = realWrite;
+    const { records } = await store.list('p');
+    expect(records.map((record) => record.id)).toEqual([old.id]);
+    expect(await store.read('p', old.id)).toBe('old snapshot');
+  });
+
+  it('puts back records pruned from other projects too', async () => {
+    const backend = memoryHistoryBackend();
+    const tick = clock();
+    const roomy = new HistoryStore(backend, { now: tick });
+    const other = await put(roomy, 'a', 'pre-delete', 'x'.repeat(900));
+    const used = (await roomy.usage()).totalBytes;
+    const tight = new HistoryStore(backend, { now: tick, retention: { totalBytes: used + 1300 } });
+    const realWrite = backend.write;
+    backend.write = async (key, content) => {
+      if (key.startsWith('b/r-')) throw new Error('quota');
+      return realWrite(key, content);
+    };
+    await expect(put(tight, 'b', 'manual', 'y'.repeat(900))).rejects.toThrow('quota');
+    backend.write = realWrite;
+    expect((await tight.list('a')).records.map((record) => record.id)).toEqual([other.id]);
+  });
+});

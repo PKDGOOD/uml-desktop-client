@@ -214,15 +214,33 @@ export class HistoryStore {
       const index = await this.loadIndex(projectId, key, []);
       // Retention runs before the write and removes only unprotected records.
       const pruned = await this.planRetention(key, index, record, this.backend.measure(file.text));
-      for (const victim of pruned) await this.removeRecord(victim.key, victim.record.id, victim.key === key ? index : undefined);
-      await this.backend.write(`${key}/${record.id}.json`, file.text);
-      index.records = [record, ...index.records.filter((entry) => entry.id !== record.id)].sort(byNewest);
+      // Keep the victims' bytes until the new record is acknowledged, so a failed
+      // write (for example a browser quota) does not cost existing restore points.
+      const removed: { key: string; record: HistoryRecord; text: string }[] = [];
       try {
-        await this.writeIndex(key, index);
+        for (const victim of pruned) {
+          const text = await this.backend.read(`${victim.key}/${victim.record.id}.json`);
+          await this.removeRecord(victim.key, victim.record.id, victim.key === key ? index : undefined);
+          if (text !== null) removed.push({ key: victim.key, record: victim.record, text });
+        }
+        await this.backend.write(`${key}/${record.id}.json`, file.text);
+        index.records = [record, ...index.records.filter((entry) => entry.id !== record.id)].sort(byNewest);
+        try {
+          await this.writeIndex(key, index);
+        } catch (error) {
+          // Not acknowledged: take the record back out so it is not left for every later call to repair.
+          index.records = index.records.filter((entry) => entry.id !== record.id);
+          await this.backend.remove(`${key}/${record.id}.json`).catch(() => undefined);
+          throw error;
+        }
       } catch (error) {
-        // Not acknowledged: take the record back out so it is not left for every later call to repair.
-        index.records = index.records.filter((entry) => entry.id !== record.id);
-        await this.backend.remove(`${key}/${record.id}.json`).catch(() => undefined);
+        // Put the pruned records back. Their entries are self-describing, so an
+        // index that cannot be rewritten now finds them again on the next load.
+        for (const victim of removed) {
+          await this.backend.write(`${victim.key}/${victim.record.id}.json`, victim.text).catch(() => undefined);
+          if (victim.key === key) index.records = [...index.records, victim.record].sort(byNewest);
+        }
+        if (removed.some((victim) => victim.key === key)) await this.writeIndex(key, index).catch(() => undefined);
         throw error;
       }
       // Older checkpoints beyond the kept number go once the new one is stored.
