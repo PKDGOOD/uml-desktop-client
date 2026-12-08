@@ -25,7 +25,9 @@ import { HistoryDialog } from './components/project/HistoryDialog';
 import { ConflictDialog } from './components/project/ConflictDialog';
 import { findTextModelConflicts, resolveTextModelConflicts, type ConflictChoice, type TextModelConflict } from './engine/textModelConflicts';
 import { ExportEngine } from './engine/exportEngine';
-import { ProjectFiles, saveNotice, type DocumentRef, type NativeProjectFiles } from './engine/projectFiles';
+import { ProjectFiles, saveNotice, type DocumentRef, type NativeProjectFiles, type SaveResult } from './engine/projectFiles';
+import { guardLeave, type LeaveChoice } from './engine/leaveGuard';
+import { UnsavedChangesDialog } from './components/project/UnsavedChangesDialog';
 import { checkProjectData, readProjectFile, writeProjectFile } from './parser/project/projectFileIO';
 import { version as appVersion } from '../package.json';
 import type {
@@ -49,6 +51,10 @@ interface ElectronAPI extends NativeProjectFiles {
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean>;
   openProject(): Promise<(DocumentRef & { content: string }) | null>;
   getRecentProjects(): Promise<string[]>;
+  /** The user chose Save in the window's close question (A07.04); returns an unsubscribe function. */
+  onSaveBeforeClose(callback: () => void): () => void;
+  /** Closes the window; it asks again if the project became unsaved meanwhile. */
+  closeWindow(): Promise<void>;
 }
 
 /** Tell the main process a handle is no longer used; failures do not matter. */
@@ -95,6 +101,19 @@ const App: React.FC = () => {
   const [fileNotice, setFileNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const workspaceRef = useRef<ProjectSession | null>(null);
   const fileBusyRef = useRef(false);
+  // Open, Export and Save can nest (Save from the unsaved-changes question during Open).
+  const busyCountRef = useRef(0);
+  const beginBusy = useCallback(() => {
+    busyCountRef.current++;
+    fileBusyRef.current = true;
+    setFileBusy(true);
+  }, []);
+  const endBusy = useCallback(() => {
+    busyCountRef.current = Math.max(0, busyCountRef.current - 1);
+    if (busyCountRef.current > 0) return;
+    fileBusyRef.current = false;
+    setFileBusy(false);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Unapplied property-form input is settled before selection, tab, save or undo move on (A05.02).
   const formGuardRef = useRef<PendingFormGuard | null>(null);
@@ -187,19 +206,62 @@ const App: React.FC = () => {
     canvasObserverRef.current.observe(node);
   }, []);
 
-  const confirmUnsavedChanges = useCallback(() => !workspaceRef.current?.dirty || window.confirm(
-    'You have unsaved changes. Continue without saving?',
-  ), []);
+  const runSave = useCallback(async (mode: 'save' | 'save-as'): Promise<SaveResult> => {
+    const files = filesRef.current!;
+    beginBusy();
+    setFileNotice({ text: 'Saving project…' });
+    try {
+      const result = await (mode === 'save-as' ? files.saveAs() : files.save());
+      setFileNotice(saveNotice(result));
+      return result;
+    } finally {
+      endBusy();
+    }
+  }, [beginBusy, endBusy]);
 
+  // A07.04: Save / Don't Save / Cancel before New, Open or Examples replace the project.
+  const [leavePrompt, setLeavePrompt] = useState<{ action: string; resolve: (choice: LeaveChoice) => void } | null>(null);
+  const confirmLeave = useCallback(async (action: string): Promise<boolean> => {
+    const decision = await guardLeave({
+      isDirty: () => Boolean(workspaceRef.current?.dirty),
+      ask: () => new Promise<LeaveChoice>((resolve) => setLeavePrompt({ action, resolve })),
+      save: () => runSave('save'),
+    });
+    if (!decision.proceed && decision.notice) setFileNotice(decision.notice);
+    return decision.proceed;
+  }, [runSave]);
+
+  // Closing the window: the main process asks Save / Don't Save / Cancel whenever
+  // this handler prevents the unload, including for unapplied form input.
   useEffect(() => {
-    if (!projectStore.dirty) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!workspaceRef.current?.dirty && !formGuardRef.current?.isDirty()) return;
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', beforeUnload);
     return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [projectStore.dirty]);
+  }, []);
+
+  // Save was chosen in the close question: close only after a confirmed save
+  // with nothing newer unsaved; a canceled or failed save keeps the window open.
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api) return;
+    return api.onSaveBeforeClose(() => {
+      void (async () => {
+        if (!(await resolvePendingForm())) return;
+        if (workspaceRef.current?.dirty) {
+          const result = await runSave('save');
+          if (result.status !== 'saved' || result.dirty) {
+            if (result.status === 'saved') setFileNotice({ text: 'Saved, but newer edits are still unsaved, so the window stayed open.', error: true });
+            return;
+          }
+        }
+        await api.closeWindow();
+      })();
+    });
+  }, [resolvePendingForm, runSave]);
 
   const handleNewProject = useCallback(() => {
     if (!fileBusyRef.current) setCreateMode('project');
@@ -209,7 +271,7 @@ const App: React.FC = () => {
     if (fileBusyRef.current) return;
     if (!(await resolvePendingForm())) return;
     if (createMode === 'project') {
-      if (!confirmUnsavedChanges()) return;
+      if (!(await confirmLeave('create a new project'))) return;
       const problem = replaceProject(createProject(name), null);
       if (problem) {
         setFileNotice({ text: `Could not create the project: ${problem}`, error: true });
@@ -227,13 +289,13 @@ const App: React.FC = () => {
     }
     setCreateMode(null);
     setFileNotice(null);
-  }, [createMode, confirmUnsavedChanges, replaceProject, refreshWorkspace, resolvePendingForm]);
+  }, [createMode, confirmLeave, replaceProject, refreshWorkspace, resolvePendingForm]);
 
   const handleExamples = useCallback(async () => {
-    if (fileBusyRef.current || !(await resolvePendingForm()) || !confirmUnsavedChanges()) return;
+    if (fileBusyRef.current || !(await resolvePendingForm()) || !(await confirmLeave('load the examples'))) return;
     const problem = replaceProject(createExampleProject('Example Project'), null);
     setFileNotice(problem ? { text: `Could not load the examples: ${problem}`, error: true } : null);
-  }, [confirmUnsavedChanges, replaceProject, resolvePendingForm]);
+  }, [confirmLeave, replaceProject, resolvePendingForm]);
 
   const handleExport = useCallback(async (format: 'svg' | 'png') => {
     const id = useProjectStore.getState().activeDiagramId;
@@ -246,8 +308,7 @@ const App: React.FC = () => {
     }
     const diagram = session.sync.getDiagram();
     if (!diagram) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
+    beginBusy();
     try {
       const data = format === 'svg' ? ExportEngine.exportSVG(diagram) : await ExportEngine.exportPNG(diagram);
       if (window.electronAPI) {
@@ -257,27 +318,15 @@ const App: React.FC = () => {
       setFileNotice({ text: `${format.toUpperCase()} export ${window.electronAPI ? 'saved' : 'download started'}.` });
     } catch (error) {
       setFileNotice({ text: `Could not export: ${(error as Error).message}`, error: true });
-    } finally { fileBusyRef.current = false; setFileBusy(false); }
-  }, [resolvePendingForm]);
+    } finally { endBusy(); }
+  }, [beginBusy, endBusy, resolvePendingForm]);
 
   const handleSaveProject = useCallback(async (mode: 'save' | 'save-as' = 'save') => {
-    const files = filesRef.current!;
     // A save requested while another runs is queued by ProjectFiles; Open and Export block it.
-    if (!workspaceRef.current || (fileBusyRef.current && !files.saving)) return;
+    if (!workspaceRef.current || (fileBusyRef.current && !filesRef.current!.saving)) return;
     if (!(await resolvePendingForm())) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
-    setFileNotice({ text: 'Saving project…' });
-    try {
-      const result = await (mode === 'save-as' ? files.saveAs() : files.save());
-      setFileNotice(saveNotice(result));
-    } finally {
-      if (!files.saving) {
-        fileBusyRef.current = false;
-        setFileBusy(false);
-      }
-    }
-  }, [resolvePendingForm]);
+    await runSave(mode);
+  }, [resolvePendingForm, runSave]);
 
   // A03.09: the open waits here while the user chooses between stored text and diagram.
   const [conflictReview, setConflictReview] = useState<{
@@ -297,7 +346,7 @@ const App: React.FC = () => {
       return false;
     }
     // Check after reading so edits made while the picker/read was pending are protected.
-    if (!confirmUnsavedChanges()) return false;
+    if (!(await confirmLeave('open another project'))) return false;
     const { projectId, migrated, invalidDrafts } = result.data;
     let { project } = result.data;
     const conflicts = findTextModelConflicts(project);
@@ -325,7 +374,7 @@ const App: React.FC = () => {
       ? 'Opened a project saved by an older version. Save to upgrade the file.'
       : 'Project opened.') + resolved + drafts });
     return true;
-  }, [askConflictChoices, confirmUnsavedChanges, replaceProject]);
+  }, [askConflictChoices, confirmLeave, replaceProject]);
 
   const handleOpenProject = useCallback(async () => {
     if (fileBusyRef.current) return;
@@ -335,8 +384,7 @@ const App: React.FC = () => {
       fileInputRef.current?.click();
       return;
     }
-    fileBusyRef.current = true;
-    setFileBusy(true);
+    beginBusy();
     try {
       const opened = await api.openProject();
       if (opened && !(await loadProjectContent(opened.content, { handle: opened.handle, name: opened.name }))) {
@@ -345,27 +393,24 @@ const App: React.FC = () => {
     } catch (error) {
       setFileNotice({ text: `Could not open project: ${(error as Error).message}`, error: true });
     } finally {
-      fileBusyRef.current = false;
-      setFileBusy(false);
+      endBusy();
     }
-  }, [loadProjectContent, resolvePendingForm]);
+  }, [beginBusy, endBusy, loadProjectContent, resolvePendingForm]);
 
   const handleBrowserFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file || fileBusyRef.current) return;
     if (!(await resolvePendingForm())) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
+    beginBusy();
     try {
       await loadProjectContent(await file.text(), null);
     } catch (error) {
       setFileNotice({ text: `Could not open project: ${(error as Error).message}`, error: true });
     } finally {
-      fileBusyRef.current = false;
-      setFileBusy(false);
+      endBusy();
     }
-  }, [loadProjectContent, resolvePendingForm]);
+  }, [beginBusy, endBusy, loadProjectContent, resolvePendingForm]);
 
   const handleDslChange = useCallback((text: string) => {
     const id = useProjectStore.getState().activeDiagramId;
@@ -530,6 +575,8 @@ const App: React.FC = () => {
 
   return (
     <div className="app-shell">
+      {leavePrompt && <UnsavedChangesDialog projectName={projectData?.metadata.name ?? ''} action={leavePrompt.action}
+        browser={!window.electronAPI} onChoose={(choice) => { leavePrompt.resolve(choice); setLeavePrompt(null); }} />}
       {formPrompt && <PendingFormDialog label={formPrompt.label}
         onChoose={(choice) => { formPrompt.resolve(choice); setFormPrompt(null); }} />}
       {createMode && <CreateDialog mode={createMode} tree={projectStore.tree} onCancel={() => setCreateMode(null)} onCreate={handleCreate} />}

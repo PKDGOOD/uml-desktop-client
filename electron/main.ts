@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import path from 'path';
 import { nativeDocumentDialogs, registerFileIOHandlers } from './fileIO';
 import { registerRecentProjectsHandlers, rememberRecentProject } from './recentProjects';
 import { DocumentService } from './documentService';
 import { DocumentHandles } from './documentHandles';
-import { appUrlMatcher, type CallerPolicy } from './ipcPolicy';
+import { appUrlMatcher, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
+import { CLOSE_BUTTONS, SAVE_BEFORE_CLOSE, closeDecision, registerCloseHandlers } from './closeGuard';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -42,15 +43,18 @@ function createWindow() {
     if (details.isMainFrame && !details.isSameDocument) documents.forget(contentsId);
   });
 
+  // A07.04: Save / Don't Save / Cancel. Save lets the renderer save and then
+  // close through ipc:close-window; a canceled or failed save keeps the window.
   mainWindow.webContents.on('will-prevent-unload', (event) => {
     if (!mainWindow) return;
-    const choice = dialog.showMessageBoxSync(mainWindow, {
+    const decision = closeDecision(dialog.showMessageBoxSync(mainWindow, {
       type: 'warning', title: 'Unsaved changes',
-      message: 'Close without saving your changes?',
-      detail: 'Choose Keep editing to return to the project and save it.',
-      buttons: ['Keep editing', 'Close without saving'], defaultId: 0, cancelId: 0,
-    });
-    if (choice === 1) event.preventDefault();
+      message: 'Save your changes before closing?',
+      detail: 'Your changes are lost if you close without saving.',
+      buttons: [...CLOSE_BUTTONS], defaultId: 0, cancelId: 2,
+    }));
+    if (decision === 'close') event.preventDefault();
+    else if (decision === 'save') mainWindow.webContents.send(SAVE_BEFORE_CLOSE);
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {
@@ -67,6 +71,9 @@ function createWindow() {
 app.whenReady().then(() => {
   registerFileIOHandlers(callerPolicy, documents);
   registerRecentProjectsHandlers(callerPolicy);
+  registerCloseHandlers(callerPolicy, (id) => {
+    for (const win of BrowserWindow.getAllWindows()) if (win.webContents.id === id) win.close();
+  }, ipcMain as unknown as IpcRegistrar);
   createWindow();
 });
 

@@ -4,6 +4,7 @@ vi.mock('electron', () => ({ ipcMain: {}, dialog: {}, BrowserWindow: {}, webCont
 
 const { registerFileIOHandlers } = await import('./fileIO');
 const { registerRecentProjectsHandlers } = await import('./recentProjects');
+const { registerCloseHandlers } = await import('./closeGuard');
 const { DocumentService } = await import('./documentService');
 const documents = new DocumentService({ chooseOpen: async () => null, chooseSave: async () => null });
 
@@ -14,8 +15,9 @@ describe('A06.01 registered operations', () => {
     const policy = { isAppWindow: () => true, isAppUrl: () => true };
     registerFileIOHandlers(policy, documents, ipc);
     registerRecentProjectsHandlers(policy, ipc);
+    registerCloseHandlers(policy, () => {}, ipc);
     expect(channels.sort()).toEqual([
-      'ipc:get-recent-projects', 'ipc:open-project', 'ipc:release-document',
+      'ipc:close-window', 'ipc:get-recent-projects', 'ipc:open-project', 'ipc:release-document',
       'ipc:save-export', 'ipc:save-project', 'ipc:save-project-as',
     ]);
   });
@@ -31,6 +33,7 @@ describe('A06.01 preload channels', () => {
     const policy = { isAppWindow: () => true, isAppUrl: () => true };
     registerFileIOHandlers(policy, documents, ipc);
     registerRecentProjectsHandlers(policy, ipc);
+    registerCloseHandlers(policy, () => {}, ipc);
     expect(invoked.length).toBeGreaterThan(0);
     expect(new Set(invoked)).toEqual(new Set(channels));
   });
