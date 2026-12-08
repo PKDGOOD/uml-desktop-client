@@ -15,6 +15,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Inspector and canvas edits to one element (rename, stereotype, visibility, members, move, resize) change only the affected part of the DSL text, so comments, spacing and untouched members stay.
 - Synthetic five-type fixtures, explicit known-failure regressions, reference engine measurements and a macOS packaged save/restart/open smoke harness.
 - Device history store keyed by the project ID: snapshots are kept in the app's user data folder on the desktop (localStorage in the browser) with a checksum each, and snapshots from earlier builds are copied in without changing the originals.
+- Bounded device history: two recovery checkpoints and 20 automatic snapshots per project, 500 MiB in total. Manual snapshots and the latest checkpoint are never removed automatically; when only they are left, the new snapshot is refused with the storage numbers instead.
 
 ### Changed
 
