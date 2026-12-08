@@ -37,10 +37,10 @@ function collectNames(nodes: ProjectTreeNode[], result = new Map<string, string>
   return result;
 }
 
-function retypeNode(nodes: ProjectTreeNode[], id: string, type: DiagramType): ProjectTreeNode[] {
+function updateTreeNode(nodes: ProjectTreeNode[], id: string, name: string, type: DiagramType): ProjectTreeNode[] {
   return nodes.map((node) => {
-    if (node.id === id && node.type === 'diagram') return { ...node, diagramType: type };
-    return node.children ? { ...node, children: retypeNode(node.children, id, type) } : node;
+    if (node.id === id && node.type === 'diagram') return { ...node, name, diagramType: type };
+    return node.children ? { ...node, children: updateTreeNode(node.children, id, name, type) } : node;
   });
 }
 
@@ -286,9 +286,11 @@ export class ProjectSession {
       if (pending) {
         valid = pending.diagram !== null;
         if (pending.diagram) {
-          model = { ...pending.diagram, name: stored.name, viewport: stored.viewport };
-          // As updateDiagram would: the tree carries the diagram's type too.
-          if (model.type !== stored.type) project.tree = retypeNode(project.tree, id, model.type);
+          model = { ...pending.diagram, viewport: stored.viewport };
+          // As updateDiagram would: the tree carries the diagram's name and type too.
+          if (model.name !== stored.name || model.type !== stored.type) {
+            project.tree = updateTreeNode(project.tree, id, model.name, model.type);
+          }
         }
       } else if (open) {
         valid = open.sync.getErrors().length === 0;

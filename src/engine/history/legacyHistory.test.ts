@@ -44,3 +44,17 @@ it('leaves an unreadable legacy snapshot in place and retries it later without d
   expect(await importLegacyHistory(store, 'p', project.metadata, storage)).toEqual({ imported: 1, unreadable: [] });
   expect((await store.list('p')).records.map((record) => record.description).sort()).toEqual(['Missing data', 'Readable']);
 });
+
+it('copies once when two imports of the same project overlap', async () => {
+  const storage = fakeStorage();
+  const project = createProject('Overlap');
+  const legacy = new VersionManager(localVersionStorage(storage as unknown as Storage));
+  await legacy.createSnapshot(legacyHistoryLocation(project.metadata), project, 'Only one');
+  const store = new HistoryStore(memoryHistoryBackend());
+  const [first, second] = await Promise.all([
+    importLegacyHistory(store, 'p', project.metadata, storage),
+    importLegacyHistory(store, 'p', project.metadata, storage),
+  ]);
+  expect(first.imported + second.imported).toBe(1);
+  expect((await store.list('p')).records).toHaveLength(1);
+});

@@ -27,13 +27,35 @@ export interface LegacyImportResult {
   unreadable: string[];
 }
 
-export async function importLegacyHistory(
+// Imports in flight, per store and project/location: an overlapping call (React
+// StrictMode runs effects twice; History can be reopened mid-import) shares the
+// running import instead of reading the same listing and copying twice.
+const running = new WeakMap<HistoryStore, Map<string, Promise<LegacyImportResult>>>();
+
+export function importLegacyHistory(
   store: HistoryStore,
   projectId: string,
   metadata: Pick<ProjectMetadata, 'createdAt' | 'name'>,
   storage: KeyValueStorage,
 ): Promise<LegacyImportResult> {
   const location = legacyHistoryLocation(metadata);
+  const key = `${projectId}\n${location}`;
+  let perStore = running.get(store);
+  if (!perStore) running.set(store, perStore = new Map());
+  const existing = perStore.get(key);
+  if (existing) return existing.then(() => ({ imported: 0, unreadable: [] }));
+  const started = importOnce(store, projectId, metadata, storage, location).finally(() => perStore!.delete(key));
+  perStore.set(key, started);
+  return started;
+}
+
+async function importOnce(
+  store: HistoryStore,
+  projectId: string,
+  metadata: Pick<ProjectMetadata, 'createdAt' | 'name'>,
+  storage: KeyValueStorage,
+  location: string,
+): Promise<LegacyImportResult> {
   const listing = await store.list(projectId);
   if (listing.importedLegacy.includes(location)) return { imported: 0, unreadable: [] };
   const fs = localVersionStorage(storage as Storage);

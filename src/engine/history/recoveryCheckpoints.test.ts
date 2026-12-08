@@ -210,3 +210,22 @@ describe('checkpoints that could not be restored (review fix)', () => {
     expect((await store.list('shop')).records.map((record) => record.revision)).toEqual([good]);
   });
 });
+
+describe('checkpoint of a pending diagram rename (review fix)', () => {
+  it('keeps the previewed name in the model and the tree', () => {
+    const session = new ProjectSession(createExampleProject('Shop'), () => {}, { projectId: 'shop' });
+    const id = Object.keys(session.project.diagrams)[0];
+    session.getSession(id);
+    const text = session.text(id).replace(/^@class-diagram "[^"]*"/, '@class-diagram "Renamed"');
+    session.editText(id, text);
+    const { document } = session.recoverySnapshot();
+    expect(document.diagrams[id].model.name).toBe('Renamed');
+    const find = (nodes: typeof document.tree): string | undefined => {
+      for (const node of nodes) { if (node.id === id) return node.name; const inner = node.children && find(node.children); if (inner) return inner; }
+      return undefined;
+    };
+    expect(find(document.tree)).toBe('Renamed');
+    const reopened = readProjectFile(writeProjectFile(document, { app: 'UML Studio', version: 'test' }), { createId: () => 'x' });
+    expect(reopened.success && reopened.data.project.diagrams[id].name).toBe('Renamed');
+  });
+});
