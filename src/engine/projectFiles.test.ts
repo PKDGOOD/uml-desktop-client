@@ -221,6 +221,29 @@ describe('A07.02 Save As forks the project', () => {
     expect(released).toEqual([]);
   });
 
+  it('still forks when the file was dropped after an external-change conflict', async () => {
+    const { files, session, calls, answerAs } = setup();
+    const original = session.projectId;
+    const conflicted = files.save();
+    await flush();
+    calls[0].resolve({ status: 'conflict', change: 'modified', sequence: calls[0].sequence, revision: calls[0].revision });
+    await conflicted;
+    expect(files.document).toBeNull();
+    // Both a plain Save (which now asks for a file) and Save As write a copy.
+    const saving = files.save();
+    await flush();
+    expect(calls[1].kind).toBe('save-as');
+    answerAs(calls[1]);
+    await saving;
+    expect(session.projectId).not.toBe(original);
+    const forked = session.projectId;
+    const copying = files.saveAs();
+    await flush();
+    answerAs(calls[2]);
+    await copying;
+    expect(session.projectId).not.toBe(forked);
+  });
+
   it('keeps the identity when the project never had a file', async () => {
     const { files, session, calls, answerAs } = setup(null);
     const original = session.projectId;

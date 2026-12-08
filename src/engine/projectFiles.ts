@@ -71,6 +71,13 @@ export interface ProjectFilesOptions {
 export class ProjectFiles {
   private target: SaveTarget | null = null;
   private destination: DocumentRef | null = null;
+  /**
+   * Whether this project has been in a file, even if that handle was dropped
+   * since (after an external-change conflict). Writing it to a newly chosen
+   * file then makes a copy with its own identity, never a second file that
+   * shares the original's project ID and device history.
+   */
+  private hadFile = false;
   /** Orders this window's save requests; never reset, so it outlives projects. */
   private sequence = 0;
   private running: Promise<SaveResult> | null = null;
@@ -99,6 +106,7 @@ export class ProjectFiles {
   attach(target: SaveTarget, document: DocumentRef | null): void {
     if (this.destination && this.destination.handle !== document?.handle) this.release(this.destination);
     this.target = target;
+    this.hadFile = document !== null;
     this.setDestination(document);
   }
 
@@ -167,8 +175,8 @@ export class ProjectFiles {
         outcome = await native.saveProject(current.handle, data, sequence, snapshot.revision);
         written = current;
       } else {
-        // A copy of a project that already has a file is a new project (P-06).
-        const identity = current ? this.newId() : target.projectId;
+        // A copy of a project that already has (or had) a file is a new project (P-06).
+        const identity = this.hadFile ? this.newId() : target.projectId;
         const fork = identity !== target.projectId;
         // The copy is created now. Device history is keyed by creation time and
         // name today (A08.01 will key it by project ID), so this also starts
@@ -186,6 +194,7 @@ export class ProjectFiles {
         // The new file exists now: the session edits it from here on.
         if (this.destination && this.destination.handle !== written.handle) this.release(this.destination);
         this.setDestination(written);
+        this.hadFile = true;
         if (fork) target.adoptIdentity(identity, snapshot.document.project.createdAt);
         outcome = saved.saved;
       }
