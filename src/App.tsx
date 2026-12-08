@@ -23,12 +23,13 @@ import { createExampleProject, createProject } from './engine/projectFactory';
 import { CreateDialog } from './components/project/CreateDialog';
 import { HistoryDialog } from './components/project/HistoryDialog';
 import { ConflictDialog } from './components/project/ConflictDialog';
-import { findTextModelConflicts, resolveTextModelConflicts, type ConflictChoice, type TextModelConflict } from './engine/textModelConflicts';
+import type { ConflictChoice, TextModelConflict } from './engine/textModelConflicts';
+import { openProjectContent } from './engine/openProject';
 import { ExportEngine } from './engine/exportEngine';
 import { ProjectFiles, saveNotice, type DocumentRef, type NativeProjectFiles, type SaveResult } from './engine/projectFiles';
 import { guardLeave, type LeaveChoice } from './engine/leaveGuard';
 import { UnsavedChangesDialog } from './components/project/UnsavedChangesDialog';
-import { checkProjectData, readProjectFile, writeProjectFile } from './parser/project/projectFileIO';
+import { checkProjectData, writeProjectFile } from './parser/project/projectFileIO';
 import { version as appVersion } from '../package.json';
 import type {
   ProjectData,
@@ -339,41 +340,18 @@ const App: React.FC = () => {
     })
   ), []);
 
+  /** A07.06: the active project stays as it is unless the candidate opens. */
   const loadProjectContent = useCallback(async (content: string, document: DocumentRef | null): Promise<boolean> => {
-    const result = readProjectFile(content, { createId: () => crypto.randomUUID() });
-    if (!result.success) {
-      setFileNotice({ text: `Could not open project: ${result.errors.map((error) => error.message).join('; ')}`, error: true });
-      return false;
-    }
-    // Check after reading so edits made while the picker/read was pending are protected.
-    if (!(await confirmLeave('open another project'))) return false;
-    const { projectId, migrated, invalidDrafts } = result.data;
-    let { project } = result.data;
-    const conflicts = findTextModelConflicts(project);
-    if (conflicts.length > 0) {
-      const choices = await askConflictChoices(conflicts);
-      if (!choices) {
-        setFileNotice({ text: 'Open cancelled. Your current project is unchanged.' });
-        return false;
-      }
-      project = resolveTextModelConflicts(project, conflicts, choices);
-    }
-    const problem = replaceProject(project, document, projectId);
-    if (problem) {
-      setFileNotice({ text: `Could not open project: ${problem}`, error: true });
-      return false;
-    }
-    // A migrated file is not on disk in the new format yet (ADR 0001 §3), and a
-    // resolved conflict is a choice the file does not hold yet.
-    if (migrated || conflicts.length > 0) workspaceRef.current?.markUnsaved();
-    const drafts = invalidDrafts.length > 0
-      ? ` ${invalidDrafts.length} diagram${invalidDrafts.length > 1 ? 's have' : ' has'} DSL errors; the canvas shows the last valid diagram.`
-      : '';
-    const resolved = conflicts.length > 0 && !migrated ? ' Save to keep your text/diagram choice in the file.' : '';
-    setFileNotice({ text: (migrated
-      ? 'Opened a project saved by an older version. Save to upgrade the file.'
-      : 'Project opened.') + resolved + drafts });
-    return true;
+    const result = await openProjectContent(content, {
+      createId: () => crypto.randomUUID(),
+      confirmLeave: () => confirmLeave('open another project'),
+      askConflictChoices,
+      activate: (project, projectId) => replaceProject(project, document, projectId),
+      markUnsaved: () => workspaceRef.current?.markUnsaved(),
+    });
+    if (result.status === 'kept') return false;
+    setFileNotice({ text: result.notice, error: result.status === 'invalid' });
+    return result.status === 'opened';
   }, [askConflictChoices, confirmLeave, replaceProject]);
 
   const handleOpenProject = useCallback(async () => {
