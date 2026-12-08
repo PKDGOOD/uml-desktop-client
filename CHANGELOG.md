@@ -16,6 +16,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Synthetic five-type fixtures, explicit known-failure regressions, reference engine measurements and a macOS packaged save/restart/open smoke harness.
 - Device history store keyed by the project ID: snapshots are kept in the app's user data folder on the desktop (localStorage in the browser) with a checksum each, and snapshots from earlier builds are copied in without changing the originals.
 - Bounded device history: two recovery checkpoints and 20 automatic snapshots per project, 500 MiB in total. Manual snapshots and the latest checkpoint are never removed automatically; when only they are left, the new snapshot is refused with the storage numbers instead.
+- Damaged history is reported and set aside unchanged instead of looking like empty history: a broken index is rebuilt from the snapshots, and a snapshot whose checksum no longer matches cannot be restored.
 
 ### Changed
 

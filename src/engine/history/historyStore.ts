@@ -15,7 +15,7 @@
 // See docs/architecture.md, "Device history".
 // =============================================================================
 
-import { byteLength, type HistoryBackend, type HistoryLocation } from './historyBackend';
+import { byteLength, type HistoryBackend, type HistoryEntryInfo, type HistoryLocation } from './historyBackend';
 
 export const HISTORY_INDEX_FORMAT = 'uml-studio-history-index';
 export const HISTORY_RECORD_FORMAT = 'uml-studio-history-record';
@@ -71,9 +71,33 @@ export interface NewHistoryRecord {
   createdAt?: string;
 }
 
+/** A damaged history entry found by this call (A08.03). */
+export interface HistoryProblem {
+  /** The entry name within the project's history, such as `index.json`. */
+  entry: string;
+  reason: string;
+  /** Where the original bytes were moved, unchanged, for inspection. */
+  quarantinedAs?: string;
+}
+
 export interface HistoryListing {
   records: HistoryRecord[];
   importedLegacy: string[];
+  /** Damage found and set aside by this listing. */
+  problems: HistoryProblem[];
+  /**
+   * Everything set aside for this project so far, including by earlier
+   * listings. Non-empty means history was damaged: it is never shown as empty.
+   */
+  quarantined: HistoryEntryInfo[];
+}
+
+/** A record whose data is damaged. It was set aside and cannot be restored. */
+export class HistoryCorruptError extends Error {
+  constructor(readonly recordId: string, readonly reason: string, readonly quarantinedAs?: string) {
+    super(`History record ${recordId} is damaged (${reason}) and was set aside; it cannot be restored.`);
+    this.name = 'HistoryCorruptError';
+  }
 }
 
 /**
@@ -187,7 +211,7 @@ export class HistoryStore {
       };
       const file = encodeRecord(projectId, record, input.content);
       record.bytes = file.bytes;
-      const index = await this.readIndex(projectId, key);
+      const index = await this.loadIndex(projectId, key, []);
       // Retention runs before the write and removes only unprotected records.
       const pruned = await this.planRetention(key, index, record);
       for (const victim of pruned) await this.removeRecord(victim.key, victim.record.id, victim.key === key ? index : undefined);
@@ -205,25 +229,44 @@ export class HistoryStore {
     });
   }
 
-  /** The project's records, newest first. */
+  /**
+   * The project's records, newest first. Damaged entries are moved aside
+   * unchanged and reported (A08.03); valid records stay listed, and records
+   * the index lost are found again from their own headers.
+   */
   list(projectId: string): Promise<HistoryListing> {
     return this.exclusive(async () => {
       const key = await projectKey(projectId);
-      const index = await this.readIndex(projectId, key);
-      return { records: index.records.map((record) => ({ ...record })), importedLegacy: [...(index.importedLegacy ?? [])] };
+      const problems: HistoryProblem[] = [];
+      const index = await this.loadIndex(projectId, key, problems);
+      return {
+        records: index.records.map((record) => ({ ...record })),
+        importedLegacy: [...(index.importedLegacy ?? [])],
+        problems,
+        quarantined: (await this.backend.list(`${key}/quarantine/`)).map((entry) => ({ ...entry, key: entry.key.slice(key.length + 1) })),
+      };
     });
   }
 
-  /** The stored project file text of one record. */
+  /**
+   * The stored project file text of one record, after checking its header and
+   * checksum. A damaged record is set aside and `HistoryCorruptError` thrown, so
+   * it can never replace an open project.
+   */
   read(projectId: string, recordId: string): Promise<string> {
     return this.exclusive(async () => {
       const key = await projectKey(projectId);
-      const index = await this.readIndex(projectId, key);
+      const index = await this.loadIndex(projectId, key, []);
       const record = index.records.find((entry) => entry.id === recordId);
       if (!record) throw new Error(`History record not found: ${recordId}`);
       const text = await this.backend.read(`${key}/${record.id}.json`);
-      if (text === null) throw new Error(`History record data is missing: ${recordId}`);
-      return text.slice(text.indexOf('\n') + 1);
+      const checked = text === null ? 'its data is missing' : await checkRecordEntry(text, projectId, record.id, record.sha256);
+      if (typeof checked !== 'string') return checked.content;
+      let quarantinedAs: string | undefined;
+      if (text !== null) quarantinedAs = await this.quarantine(key, `${record.id}.json`);
+      index.records = index.records.filter((entry) => entry.id !== record.id);
+      await this.writeIndex(key, index);
+      throw new HistoryCorruptError(record.id, checked, quarantinedAs);
     });
   }
 
@@ -231,7 +274,7 @@ export class HistoryStore {
   remove(projectId: string, recordId: string): Promise<void> {
     return this.exclusive(async () => {
       const key = await projectKey(projectId);
-      const index = await this.readIndex(projectId, key);
+      const index = await this.loadIndex(projectId, key, []);
       if (!index.records.some((entry) => entry.id === recordId)) throw new Error(`History record not found: ${recordId}`);
       index.records = index.records.filter((entry) => entry.id !== recordId);
       await this.writeIndex(key, index);
@@ -243,7 +286,7 @@ export class HistoryStore {
   markLegacyImported(projectId: string, location: string): Promise<void> {
     return this.exclusive(async () => {
       const key = await projectKey(projectId);
-      const index = await this.readIndex(projectId, key);
+      const index = await this.loadIndex(projectId, key, []);
       index.importedLegacy = [...new Set([...(index.importedLegacy ?? []), location])];
       await this.writeIndex(key, index);
     });
@@ -317,24 +360,131 @@ export class HistoryStore {
     await this.backend.remove(`${key}/${recordId}.json`);
   }
 
+  /** Another project's index, or null when it is missing or damaged (then nothing is pruned from it). */
   private async tryReadIndex(key: string): Promise<HistoryIndexFile | null> {
     try {
       const text = await this.backend.read(`${key}/index.json`);
-      return text === null ? null : JSON.parse(text) as HistoryIndexFile;
+      if (text === null) return null;
+      const json = JSON.parse(text) as { projectId?: unknown } | null;
+      if (typeof json?.projectId !== 'string') return null;
+      const parsed = parseIndex(text, json.projectId);
+      return typeof parsed === 'string' ? null : parsed;
     } catch {
       return null;
     }
   }
 
-  protected async readIndex(projectId: string, key: string): Promise<HistoryIndexFile> {
+  /**
+   * The project's index, checked against the stored entries (A08.03). A damaged
+   * index is set aside and rebuilt from the record headers; a record the index
+   * does not name is checked and added back, or set aside when damaged; an
+   * index entry whose data is gone is dropped and a note of it kept. Every
+   * finding is appended to `problems`.
+   */
+  private async loadIndex(projectId: string, key: string, problems: HistoryProblem[]): Promise<HistoryIndexFile> {
     const text = await this.backend.read(`${key}/index.json`);
-    if (text === null) return emptyIndex(projectId);
-    return JSON.parse(text) as HistoryIndexFile;
+    let index = emptyIndex(projectId);
+    let changed = false;
+    if (text !== null) {
+      const parsed = parseIndex(text, projectId);
+      if (typeof parsed === 'string') {
+        problems.push({ entry: 'index.json', reason: parsed, quarantinedAs: await this.quarantine(key, 'index.json') });
+        changed = true;
+      } else index = parsed;
+    }
+    const stored = new Set((await this.backend.list(`${key}/`))
+      .map((entry) => entry.key.slice(key.length + 1))
+      .filter((name) => !name.startsWith('quarantine/') && name !== 'index.json'));
+
+    const kept: HistoryRecord[] = [];
+    for (const record of index.records) {
+      if (stored.delete(`${record.id}.json`)) {
+        kept.push(record);
+        continue;
+      }
+      changed = true;
+      const note = await this.quarantineNote(key, `${record.id}.missing.json`, JSON.stringify({ missing: record }));
+      problems.push({ entry: `${record.id}.json`, reason: 'its data is missing', quarantinedAs: note });
+    }
+    for (const name of stored) {
+      changed = true;
+      const entryText = await this.backend.read(`${key}/${name}`);
+      const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : '';
+      const checked = entryText === null ? 'its data is missing' : await checkRecordEntry(entryText, projectId, id);
+      if (typeof checked === 'string') {
+        problems.push({ entry: name, reason: checked, quarantinedAs: entryText === null ? undefined : await this.quarantine(key, name) });
+      } else kept.push(checked.record);
+    }
+    index.records = kept.sort(byNewest);
+    if (changed) await this.writeIndex(key, index);
+    return index;
+  }
+
+  /** Move an entry, bytes unchanged, under `quarantine/`; returns its new name. */
+  private async quarantine(key: string, name: string): Promise<string> {
+    const target = `quarantine/${this.now().getTime()}-${name}`;
+    await this.backend.move(`${key}/${name}`, `${key}/${target}`);
+    return target;
+  }
+
+  private async quarantineNote(key: string, name: string, content: string): Promise<string> {
+    const target = `quarantine/${this.now().getTime()}-${name}`;
+    await this.backend.write(`${key}/${target}`, content);
+    return target;
   }
 
   protected async writeIndex(key: string, index: HistoryIndexFile): Promise<void> {
     await this.backend.write(`${key}/index.json`, JSON.stringify(index));
   }
+}
+
+const RECORD_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,100}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+
+function isRecord(value: unknown): value is HistoryRecord {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.id === 'string' && RECORD_ID.test(record.id)
+    && HISTORY_KINDS.includes(record.kind as HistoryKind)
+    && typeof record.createdAt === 'string' && !Number.isNaN(Date.parse(record.createdAt))
+    && typeof record.description === 'string' && typeof record.projectName === 'string'
+    && typeof record.sha256 === 'string' && SHA256.test(record.sha256)
+    && Number.isSafeInteger(record.bytes) && (record.bytes as number) >= 0
+    && (record.revision === undefined || (Number.isSafeInteger(record.revision) && (record.revision as number) >= 0));
+}
+
+/** The index, or why it cannot be used. */
+function parseIndex(text: string, projectId: string): HistoryIndexFile | string {
+  let json: unknown;
+  try { json = JSON.parse(text); } catch { return 'the index is not valid JSON'; }
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return 'the index is not an object';
+  const index = json as Record<string, unknown>;
+  if (index.format !== HISTORY_INDEX_FORMAT) return 'the index has an unknown format';
+  if (index.version !== HISTORY_STORE_VERSION) return `the index has unsupported version ${String(index.version)}`;
+  if (index.projectId !== projectId) return 'the index belongs to another project';
+  if (!Array.isArray(index.records) || !index.records.every(isRecord)) return 'the index lists a malformed record';
+  if (new Set(index.records.map((record) => record.id)).size !== index.records.length) return 'the index lists a record twice';
+  if (index.importedLegacy !== undefined && !(Array.isArray(index.importedLegacy) && index.importedLegacy.every((item) => typeof item === 'string'))) {
+    return 'the index has a malformed import list';
+  }
+  return json as HistoryIndexFile;
+}
+
+/** A record entry's header and content, or why it cannot be trusted. */
+async function checkRecordEntry(text: string, projectId: string, id: string, expectedSha?: string):
+  Promise<{ record: HistoryRecord; content: string } | string> {
+  const newline = text.indexOf('\n');
+  if (newline < 0) return 'the record has no header';
+  let header: unknown;
+  try { header = JSON.parse(text.slice(0, newline)); } catch { return 'the record header is not valid JSON'; }
+  const value = header as Partial<HistoryRecordHeader> | null;
+  if (!value || value.format !== HISTORY_RECORD_FORMAT || value.version !== HISTORY_STORE_VERSION) return 'the record has an unknown format';
+  if (value.projectId !== projectId) return 'the record belongs to another project';
+  if (!isRecord(value.record) || value.record.id !== id) return 'the record header is malformed';
+  const content = text.slice(newline + 1);
+  const sha = await sha256Hex(content);
+  if (sha !== value.record.sha256 || (expectedSha !== undefined && sha !== expectedSha)) return 'the content does not match its checksum';
+  return { record: value.record, content };
 }
 
 interface PlannedRemoval {
