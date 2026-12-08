@@ -104,3 +104,50 @@ describe('browser storage already full at startup (review fix)', () => {
     await expect(store.put('shop', { kind: 'manual', projectName: 'Shop', content: '{}' })).rejects.toBeInstanceOf(BrowserStorageFullError);
   });
 });
+
+describe('index writes refused by a full browser storage (review fix)', () => {
+  function gated() {
+    const storage = fakeStorage();
+    const gate = { full: false };
+    const wrapped = {
+      ...storage,
+      get length() { return storage.values.size; },
+      setItem(key: string, value: string) {
+        if (gate.full && !storage.values.has(key)) throw new DOMException('quota', 'QuotaExceededError');
+        if (gate.full && (storage.values.get(key)?.length ?? 0) < value.length) throw new DOMException('quota', 'QuotaExceededError');
+        storage.values.set(key, value);
+      },
+    };
+    return { storage, wrapped, gate };
+  }
+
+  it('takes back a record whose index update failed, and keeps the rest usable', async () => {
+    const { storage, wrapped, gate } = gated();
+    const store = new HistoryStore(localStorageHistoryBackend(wrapped));
+    const kept = await store.put('shop', { kind: 'manual', projectName: 'Shop', content: '{"a":1}' });
+    // The record fits, the larger index does not.
+    const realSet = wrapped.setItem;
+    wrapped.setItem = (key, value) => { if (key.endsWith('index.json')) gate.full = true; try { realSet(key, value); } finally { gate.full = false; } };
+    await expect(store.put('shop', { kind: 'manual', projectName: 'Shop', content: '{"b":2}' })).rejects.toBeInstanceOf(BrowserStorageFullError);
+    wrapped.setItem = realSet;
+    expect([...storage.values.keys()].filter((key) => key.includes('/r-'))).toHaveLength(1);
+    expect((await store.list('shop')).records.map((record) => record.id)).toEqual([kept.id]);
+  });
+
+  it('lists, reads and deletes history while an index repair cannot be stored', async () => {
+    const { wrapped, gate } = gated();
+    const store = new HistoryStore(localStorageHistoryBackend(wrapped));
+    const a = await store.put('shop', { kind: 'manual', projectName: 'Shop', content: '{"a":1}' });
+    const b = await store.put('shop', { kind: 'manual', projectName: 'Shop', content: '{"b":2}' });
+    // An index that lost record b (for example written by an older build).
+    const indexKey = 'uml-studio:history:shop/index.json';
+    const index = JSON.parse(wrapped.getItem(indexKey)!);
+    index.records = index.records.filter((record: { id: string }) => record.id !== b.id);
+    wrapped.setItem(indexKey, JSON.stringify(index));
+    gate.full = true;
+    expect((await store.list('shop')).records.map((record) => record.id).sort()).toEqual([a.id, b.id].sort());
+    expect(await store.read('shop', b.id)).toBe('{"b":2}');
+    await store.remove('shop', a.id);
+    expect((await store.list('shop')).records.map((record) => record.id)).toEqual([b.id]);
+  });
+});

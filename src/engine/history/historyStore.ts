@@ -217,7 +217,14 @@ export class HistoryStore {
       for (const victim of pruned) await this.removeRecord(victim.key, victim.record.id, victim.key === key ? index : undefined);
       await this.backend.write(`${key}/${record.id}.json`, file.text);
       index.records = [record, ...index.records.filter((entry) => entry.id !== record.id)].sort(byNewest);
-      await this.writeIndex(key, index);
+      try {
+        await this.writeIndex(key, index);
+      } catch (error) {
+        // Not acknowledged: take the record back out so it is not left for every later call to repair.
+        index.records = index.records.filter((entry) => entry.id !== record.id);
+        await this.backend.remove(`${key}/${record.id}.json`).catch(() => undefined);
+        throw error;
+      }
       // Older checkpoints beyond the kept number go once the new one is stored.
       const later = index.records.filter((entry) => entry.kind === 'checkpoint').slice(this.retention.checkpointsPerProject);
       for (const old of later) await this.removeRecord(key, old.id, index);
@@ -265,7 +272,7 @@ export class HistoryStore {
       let quarantinedAs: string | undefined;
       if (text !== null) quarantinedAs = await this.quarantine(key, `${record.id}.json`);
       index.records = index.records.filter((entry) => entry.id !== record.id);
-      await this.writeIndex(key, index);
+      await this.writeIndex(key, index).catch(() => undefined);
       throw new HistoryCorruptError(record.id, checked, quarantinedAs);
     });
   }
@@ -277,8 +284,15 @@ export class HistoryStore {
       const index = await this.loadIndex(projectId, key, []);
       if (!index.records.some((entry) => entry.id === recordId)) throw new Error(`History record not found: ${recordId}`);
       index.records = index.records.filter((entry) => entry.id !== recordId);
-      await this.writeIndex(key, index);
-      await this.backend.remove(`${key}/${recordId}.json`);
+      try {
+        await this.writeIndex(key, index);
+        await this.backend.remove(`${key}/${recordId}.json`);
+      } catch {
+        // Storage full: free the data first, then shrink the index. If the index still
+        // cannot be written, the next listing drops the entry whose data is gone.
+        await this.backend.remove(`${key}/${recordId}.json`);
+        await this.writeIndex(key, index).catch(() => undefined);
+      }
     });
   }
 
@@ -419,21 +433,32 @@ export class HistoryStore {
       } else kept.push(checked.record);
     }
     index.records = kept.sort(byNewest);
-    if (changed) await this.writeIndex(key, index);
+    // A repair that cannot be stored (storage full) is used as is and tried again
+    // next time, so stored history stays readable and deletable.
+    if (changed) await this.writeIndex(key, index).catch(() => undefined);
     return index;
   }
 
   /** Move an entry, bytes unchanged, under `quarantine/`; returns its new name. */
-  private async quarantine(key: string, name: string): Promise<string> {
+  private async quarantine(key: string, name: string): Promise<string | undefined> {
     const target = `quarantine/${this.now().getTime()}-${name}`;
-    await this.backend.move(`${key}/${name}`, `${key}/${target}`);
-    return target;
+    try {
+      await this.backend.move(`${key}/${name}`, `${key}/${target}`);
+      return target;
+    } catch {
+      // Left in place (storage full); it stays excluded and is reported again next time.
+      return undefined;
+    }
   }
 
-  private async quarantineNote(key: string, name: string, content: string): Promise<string> {
+  private async quarantineNote(key: string, name: string, content: string): Promise<string | undefined> {
     const target = `quarantine/${this.now().getTime()}-${name}`;
-    await this.backend.write(`${key}/${target}`, content);
-    return target;
+    try {
+      await this.backend.write(`${key}/${target}`, content);
+      return target;
+    } catch {
+      return undefined;
+    }
   }
 
   protected async writeIndex(key: string, index: HistoryIndexFile): Promise<void> {
