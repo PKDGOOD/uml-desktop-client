@@ -37,7 +37,14 @@ The current representation is not lossless. Read [known limitations](known-limit
 
 Desktop: `App → preload → IPC → fileIO → atomicWrite`. Browser: file input and Blob download. A completed native write and a browser download request provide different guarantees.
 
-History uses `VersionManager + localVersionStorage`. Snapshots stay in the local profile and are not included in `.uml.json` files. They are not automatic crash recovery or portable backups.
+### Device history
+
+History is kept per project, keyed by `project.id` (ADR 0001 §3), in `HistoryStore` (`src/engine/history/historyStore.ts`). A record is one entry holding its metadata (kind, time, description, project name, captured revision, SHA-256 of the content, stored size) and the project file text; `<project>/index.json` lists the records and is written after the record, so an interrupted write never leaves an index entry without data. The store talks to a `HistoryBackend`:
+
+- Desktop: `ipcHistoryBackend` → `ipc:history-read|write|remove|move|list` → `HistoryFileStorage` (`electron/historyStorage.ts`), files under `<userData>/history`. Keys match `HISTORY_KEY_PATTERN`, so the renderer cannot name a path outside that folder; writes use `atomicWrite`.
+- Browser evaluation: `localStorageHistoryBackend`, keys prefixed `uml-studio:history:`.
+
+History stays on this device and is not included in `.uml.json` files. Snapshots made by builds before A08 (`VersionManager + localVersionStorage`, keyed by creation time and name) are copied in once by `legacyHistory.ts`; the originals are left in place.
 
 Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present; CSP/navigation hardening is still roadmap work.
 
