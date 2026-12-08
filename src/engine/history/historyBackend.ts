@@ -69,6 +69,24 @@ export function memoryHistoryBackend(entries = new Map<string, string>()): Histo
 /** The part of the Web Storage API the browser backend uses. */
 export type KeyValueStorage = Pick<Storage, 'length' | 'key' | 'getItem' | 'setItem' | 'removeItem'>;
 
+/** The browser refused to store more (A08.10). Nothing was written for that entry. */
+export class BrowserStorageFullError extends Error {
+  constructor() {
+    super("This browser's storage for UML Studio is full. Delete snapshots in History or save a project file.");
+    this.name = 'BrowserStorageFullError';
+  }
+}
+
+function setItem(storage: KeyValueStorage, key: string, value: string): void {
+  try {
+    storage.setItem(key, value);
+  } catch (error) {
+    const name = (error as { name?: string }).name;
+    if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') throw new BrowserStorageFullError();
+    throw error;
+  }
+}
+
 /** Browser evaluation backend: entries live in this browser profile's localStorage. */
 export function localStorageHistoryBackend(storage: KeyValueStorage): HistoryBackend {
   const prefix = 'uml-studio:history:';
@@ -77,12 +95,12 @@ export function localStorageHistoryBackend(storage: KeyValueStorage): HistoryBac
   return {
     location: 'browser',
     async read(key) { return storage.getItem(prefix + checkHistoryKey(key)); },
-    async write(key, content) { storage.setItem(prefix + checkHistoryKey(key), content); },
+    async write(key, content) { setItem(storage, prefix + checkHistoryKey(key), content); },
     async remove(key) { storage.removeItem(prefix + checkHistoryKey(key)); },
     async move(from, to) {
       const value = storage.getItem(prefix + checkHistoryKey(from));
       if (value === null) throw new Error(`History entry is missing: ${from}`);
-      storage.setItem(prefix + checkHistoryKey(to), value);
+      setItem(storage, prefix + checkHistoryKey(to), value);
       storage.removeItem(prefix + from);
     },
     async list(listPrefix = '') {

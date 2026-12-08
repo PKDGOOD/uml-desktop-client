@@ -14,7 +14,7 @@ import type { ProjectFileWriter } from '../../types';
 import {
   ipcHistoryBackend, localStorageHistoryBackend, memoryHistoryBackend, type HistoryBackend, type HistoryIpc,
 } from './historyBackend';
-import { HistoryStore, type HistoryKind, type HistoryRecord } from './historyStore';
+import { HistoryStore, type HistoryKind, type HistoryRecord, type HistoryRetention } from './historyStore';
 
 export const HISTORY_KIND_LABELS: Record<HistoryKind, string> = {
   manual: 'Manual snapshot',
@@ -30,10 +30,24 @@ export interface HistoryEnvironment {
 }
 
 /**
+ * Browser storage is a few megabytes per site (A08.10). History there keeps
+ * well under it, so old automatic snapshots are pruned before the browser
+ * refuses a write; protected data that still does not fit is reported.
+ */
+export const BROWSER_HISTORY_RETENTION: Partial<HistoryRetention> = { totalBytes: 8 * 1024 * 1024 };
+
+export interface HistoryEnvironmentChoice {
+  backend: HistoryBackend;
+  retention?: Partial<HistoryRetention>;
+  /** Why nothing can be stored here; the UI says so instead of claiming recovery. */
+  unavailable?: string;
+}
+
+/**
  * Desktop: the main process's history folder. Browser: localStorage, when the
  * browser allows it. Otherwise memory only, which the UI reports as unavailable.
  */
-export function historyBackendFor(environment: HistoryEnvironment): { backend: HistoryBackend; unavailable?: string } {
+export function historyBackendFor(environment: HistoryEnvironment): HistoryEnvironmentChoice {
   if (environment.history) return { backend: ipcHistoryBackend(environment.history) };
   try {
     const storage = environment.storage?.();
@@ -42,7 +56,7 @@ export function historyBackendFor(environment: HistoryEnvironment): { backend: H
       const probe = 'uml-studio:history-probe';
       storage.setItem(probe, '1');
       storage.removeItem(probe);
-      return { backend: localStorageHistoryBackend(storage) };
+      return { backend: localStorageHistoryBackend(storage), retention: BROWSER_HISTORY_RETENTION };
     }
     return { backend: memoryHistoryBackend(), unavailable: 'This browser provides no local storage.' };
   } catch (error) {

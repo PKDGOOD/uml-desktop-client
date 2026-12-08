@@ -79,11 +79,11 @@ const WRITER = { app: 'UML Studio', version: appVersion };
 
 /** Device history for this window: the desktop history folder, or this browser's storage (A08.01). */
 const history = (() => {
-  const { backend, unavailable } = historyBackendFor({
+  const { backend, retention, unavailable } = historyBackendFor({
     history: typeof window === 'undefined' ? undefined : window.electronAPI?.history,
     storage: () => window.localStorage,
   });
-  return { store: new HistoryStore(backend), unavailable };
+  return { store: new HistoryStore(backend, { retention }), unavailable };
 })();
 
 /** Tell the main process a handle is no longer used; failures do not matter. */
@@ -864,8 +864,12 @@ function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; lo
       Recovery unavailable{time ? ` (last ${time})` : ''}: {state.error} <button className="tree-action-button" onClick={onRetry}>Retry</button>
     </span>;
   }
+  // A08.10: a browser checkpoint is only as durable as this browser's site storage.
   const where = location === 'browser' ? ' in this browser' : '';
-  return <span className="status-pill" title="Recovery checkpoints are kept apart from your project file.">
+  const title = location === 'browser'
+    ? 'Kept in this browser\'s site storage, apart from your project file. Clearing site data or a private window removes it. Download the project to keep a file.'
+    : 'Kept on this device, apart from your project file.';
+  return <span className="status-pill" title={title}>
     {time ? `Recovery point${where} ${time}` : 'No recovery point yet'}{state.status === 'idle' ? '' : ' …'}
   </span>;
 }
