@@ -50,7 +50,7 @@ Writers: `RecoveryCheckpoints` (A08.04) stores a `checkpoint` within two seconds
 
 History stays on this device and is not included in `.uml.json` files. Snapshots made by builds before A08 (`VersionManager + localVersionStorage`, keyed by creation time and name) are copied in once by `legacyHistory.ts`; the originals are left in place.
 
-Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present; CSP/navigation hardening is still roadmap work.
+Imported JSON, DSL, renderer IPC payloads, and paths require validation. Context isolation and disabled Node integration are present, navigation and new windows are restricted, and the built page has a Content Security Policy (both below).
 
 ### Privileged IPC boundary
 
@@ -71,6 +71,21 @@ The renderer is treated as untrusted input. Data flow: renderer → `window.elec
 **External changes (A06.05).** When the app opens or writes a project file it records a fingerprint (`electron/fileFingerprint.ts`): device and inode (which file) plus size and SHA-256 (which bytes), read through one file handle. Modification times are not used. Inside the write queue, before replacing the file, it fingerprints the file on disk again: a missing file is `deleted`, another device/inode is `replaced` (even with identical bytes), other bytes are `modified`. Any of these answers `conflict` and writes nothing; a successful write records the new fingerprint, taken from the temporary file before the rename, so the app's own saves never look external. A save from another window of the app is external to this one. A file system without inode numbers falls back to comparing bytes. Not covered: a change made in the instant between the check and the rename. The renderer forgets the file handle after a conflict, so the next Save asks where to save; protected overwrite and the Reload/Overwrite/Save Copy choices are A06.06 and A07.05.
 
 Only registered channels exist, and a test keeps the preload's channel list equal to the registered set. Dialogs open on the calling window, with titles, filters and properties chosen by the main process, not the renderer. Every new privileged operation, including history and recovery storage, must be added through `registerOperation`.
+
+### Navigation and windows
+
+`electron/navigationPolicy.ts` guards every web contents the app creates, attached from `app.on('web-contents-created')` so a window created later is covered too (A09.03):
+
+- **Navigation.** A renderer-initiated navigation in any frame (`will-frame-navigate`) and any redirect (`will-redirect`) is allowed only to the app page, matched by the same rule as the IPC caller check. Everything else, including other files and web pages, is cancelled.
+- **New windows.** `setWindowOpenHandler` always denies. The renderer never gets a second window, so it never gets a window without the guard.
+- **Webviews.** `will-attach-webview` is cancelled.
+- **External links.** An allow-list in the main process (`EXTERNAL_LINKS`: an exact `https` origin plus a path prefix, today the project repository) decides which pages may open in the user's browser. A main-frame navigation or `window.open` to an allowed URL is denied in the app and passed to `shell.openExternal` by the main process, after the allow-list is checked again. Subframes and redirects never reach the browser. The renderer has no IPC operation for opening links, so adding a link means changing the allow-list.
+
+Refusals are logged with the scheme and host only, never a path or query.
+
+### Content Security Policy
+
+The built page (`dist/index.html`) starts with a CSP `<meta>` tag written by the Vite plugin in `build/contentSecurityPolicy.ts` (A09.02); the packaged app loads the page from `file://`, which has no response headers. The policy is `default-src 'none'` plus: scripts and workers from the app's own files only (`'self'`, so no inline script, no `eval` or `new Function`, no `blob:`/`data:` scripts), styles from the app and inline (Monaco and the app insert `<style>` elements; styles cannot run code), images from the app, `data:` and `blob:`, the bundled font, and nothing for connect, frame, object, media, base URI or form targets. Monaco's editor worker is a bundled file and runs under `worker-src 'self'`. The dev server page has no policy: Vite's hot reload needs inline scripts and a websocket. `npm run csp:check` verifies the built page and bundle after every CI build; adding a source to the policy is a security review item.
 
 ## Build and development
 

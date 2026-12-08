@@ -4,6 +4,7 @@ import electron from 'vite-plugin-electron';
 import renderer from 'vite-plugin-electron-renderer';
 import path from 'path';
 import { peggyGrammar } from './build/peggyGrammar';
+import { cspMetaTag } from './build/contentSecurityPolicy';
 
 export default defineConfig(({ mode }) => ({
   // Packaged Electron pages load from file://, so assets must be relative.
@@ -11,6 +12,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     peggyGrammar(__dirname),
     react(),
+    cspMetaTag(),
     mode !== 'browser' && electron([
       {
         entry: 'electron/main.ts',

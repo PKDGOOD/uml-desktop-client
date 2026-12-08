@@ -9,7 +9,7 @@ Only the maintainer publishes a release. No workflow currently publishes package
 3. On a clean checkout with Node.js 24, run `npm ci`, `npm run check`, `npm run notices:check`, and `npm run build:app`.
 4. Check CI on every claimed platform. Triage dependency audit results including Electron even though it is a devDependency.
 5. On each supported platform, package and verify save/open after restart, snapshot restore, exports, cancellation, and failure recovery. Record OS/architecture and results. Bundle-only CI does not count.
-6. Confirm source/asset rights and dependency terms. `npm run notices` regenerates THIRD_PARTY_NOTICES.md. Packaging includes the project license, these notices, and the installed Electron Chromium notices in app resources. Inspect the actual artifact rather than assuming configuration is sufficient.
+6. Confirm source/asset rights and dependency terms. `npm run notices` regenerates THIRD_PARTY_NOTICES.md. Packaging includes the project license, these notices, and the installed Electron Chromium notices in app resources. Inspect the actual artifact rather than assuming configuration is sufficient: `npm run notices:packaged` checks the packaged notices, project license and Chromium licenses against the lockfile and the packaged Electron runtime.
 7. Apply the appropriate signing/notarization for public binaries. Do not ask users to bypass operating-system security warnings as the normal install flow.
 
 ## Publish
