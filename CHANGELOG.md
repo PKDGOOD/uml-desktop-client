@@ -32,6 +32,10 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Update Electron from 41.2.0 to 45.5.0, which fixes the Electron security advisories reported against 41.x.
 - Update the Monaco editor from 0.55.1 to 0.58.0, which bundles a DOMPurify release without the reported sanitizer bypasses.
 - Update electron-builder, Vite, Vitest and esbuild within their current major versions; the dependency audit no longer reports high or critical findings.
+- The desktop app no longer navigates away from its own page or opens new windows; links to the project repository open in the default browser.
+- The built app page has a Content Security Policy: no eval, no inline or remote scripts and no network requests.
+- `npm run notices:packaged` checks the license notices inside a built package against the lockfile and the packaged Electron runtime.
+- Re-audit dependencies after the upgrades: `cross-spawn` refreshed to 7.1.2; newer advisories in Monaco's bundled DOMPurify and the packager's `tar` are recorded as not reachable until upstream releases fix them.
 - Update Konva to 10.11.0, @vitejs/plugin-react to 6.3.0, Vitest to 5.1.2 and actions/setup-node to 7.1.0.
 - History lists snapshots by type (manual, before deletion, before restore, before conflict, recovery checkpoint) with an optional description, time and size, says where it is stored, and reports damaged history instead of showing it as empty.
 - Restoring a snapshot checks it first, then stores the current work as a Before restore snapshot; if either step fails nothing changes. The restored version opens as unsaved with a fresh undo history.

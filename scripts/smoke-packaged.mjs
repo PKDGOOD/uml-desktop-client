@@ -136,17 +136,32 @@ async function launch() {
     __smokeElectron.dialog.showSaveDialog = async (_window, options) => ({ canceled: false,
       filePath: options.title === 'Export diagram' ? ${JSON.stringify(svgPath)} : ${JSON.stringify(projectPath)} });
     __smokeElectron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [${JSON.stringify(projectPath)}] });
-    __smokeElectron.dialog.showMessageBoxSync = () => 1;`, returnByValue: true });
+    __smokeElectron.dialog.showMessageBoxSync = () => 1;
+    globalThis.__smokeOpened = [];
+    __smokeElectron.shell.openExternal = async (url) => { __smokeOpened.push(url); };`, returnByValue: true });
   if (initialized.exceptionDetails) throw new Error(JSON.stringify(initialized.exceptionDetails));
   await main.send('Debugger.resume');
   const pageTarget = await until('packaged renderer', async () => (await targets(renderer))
     .find((item) => item.type === 'page' && item.url.startsWith('file:')));
   const page = await connect(pageTarget.webSocketDebuggerUrl);
   lastPage = page;
+  // Replays earlier console and log entries, so CSP reports from startup are seen too.
+  await page.send('Log.enable');
+  await page.send('Runtime.enable');
   await until('workspace', () => page.evaluate(`!!document.querySelector('.app-menubar')`));
   assert.equal(await main.evaluate('__smokeElectron.app.getPath("userData")'), profile);
   await page.evaluate('window.confirm = () => true');
   return { main, page, renderer, logs: () => logs };
+}
+
+// CSP violations and Monaco's "falling back to the main thread" warning, as text.
+function policyProblems(page) {
+  return page.events.flatMap((event) => {
+    const text = event.method === 'Log.entryAdded' ? event.params.entry.text
+      : event.method === 'Runtime.consoleAPICalled' ? event.params.args.map((arg) => arg.value ?? arg.description ?? '').join(' ')
+        : '';
+    return /Content Security Policy|web worker|Falling back/i.test(text) ? [text.slice(0, 300)] : [];
+  });
 }
 
 async function stop() {
@@ -248,6 +263,81 @@ try {
   await app.page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await screenshot(app.page, 'reopened.png');
   report.checks.push('New application process → real IPC open → resave semantic/draft equality → SVG file');
+
+  // Before the deliberate escapes below, which the CSP reports too.
+  const normalFlowProblems = policyProblems(app.page);
+
+  // A09.03: the app page cannot leave the app or open windows; an approved link goes to the browser.
+  const repoLink = 'https://github.com/PKDGOOD/uml-desktop-client/issues';
+  const pageCount = async () => (await targets(app.renderer)).filter((item) => item.type === 'page').length;
+  const pagesBefore = await pageCount();
+  const appHref = await app.page.evaluate('location.href');
+  const gesture = (expression) => app.page.send('Runtime.evaluate', { expression, userGesture: true, returnByValue: true });
+  await gesture(`window.__smokeWindows = [window.open('https://example.com/'), window.open(${JSON.stringify(repoLink)}),
+    window.open(location.href)].map((handle) => handle === null)`);
+  assert.deepEqual(await app.page.evaluate('window.__smokeWindows'), [true, true, true], 'window.open must return no window');
+  await gesture(`(() => { const link = document.createElement('a'); link.href = ${JSON.stringify(repoLink)};
+    document.body.append(link); link.click(); link.remove(); })()`);
+  await gesture(`location.href = 'https://example.com/'`);
+  await gesture(`location.assign('file:///etc/hosts')`);
+  await gesture(`(() => { const frame = document.createElement('iframe'); frame.id = 'smoke-frame';
+    frame.src = 'https://example.com/'; document.body.append(frame); })()`);
+  await delay(1500);
+  const after = await app.page.evaluate(`({ url: location.href, api: typeof window.electronAPI,
+    frame: (() => { try { return document.querySelector('#smoke-frame').contentWindow.location.href; } catch { return 'cross-origin'; } })() })`);
+  assert.equal(after.url, appHref, 'the app page must not navigate away');
+  assert.equal(after.api, 'object');
+  // Blocked by the navigation guard (about:blank) or, with the CSP, by frame-src (Chromium's error page).
+  assert.ok(['about:blank', 'chrome-error://chromewebdata/'].includes(after.frame), `a subframe must not load a remote page: ${after.frame}`);
+  await app.page.evaluate(`document.querySelector('#smoke-frame').remove()`);
+  assert.equal(await pageCount(), pagesBefore, 'no new window may appear');
+  assert.deepEqual(await app.main.evaluate('__smokeOpened'), [repoLink, repoLink],
+    'only the approved link, from window.open and from a link click, goes to the browser');
+  report.checks.push('Blocked navigation, subframe navigation and new windows; approved link routed to the browser');
+
+  // A09.02: everything above ran under the CSP without a violation and with Monaco's worker;
+  // code execution and network requests the policy forbids fail.
+  assert.deepEqual(normalFlowProblems, [], 'the normal flow must not hit the CSP or lose the editor worker');
+  const csp = await app.page.evaluate(`(async () => {
+    const violations = [];
+    document.addEventListener('securitypolicyviolation', (event) => violations.push(event.effectiveDirective));
+    const throws = (run) => { try { run(); return false; } catch { return true; } };
+    const rejects = async (run) => { try { await run(); return false; } catch { return true; } };
+    const result = {
+      meta: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? null,
+      // DevTools lets code it evaluates use eval; run the attempts later, as page code.
+      ...(await new Promise((resolve) => setTimeout(() => resolve({
+        eval: throws(() => (0, eval)('1')),
+        fn: throws(() => new Function('return 1')()),
+      }), 0))),
+      timerString: await new Promise((resolve) => { window.__smokeTimer = false; setTimeout('window.__smokeTimer = true', 0);
+        setTimeout(() => resolve(!window.__smokeTimer), 100); }),
+      fetchWeb: await rejects(() => fetch('https://example.com/')),
+      fetchFile: await rejects(() => fetch('file:///etc/hosts')),
+      blobWorker: await new Promise((resolve) => {
+        try { const worker = new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' })));
+          worker.onmessage = () => resolve(false); worker.onerror = () => resolve(true); setTimeout(() => resolve(true), 1000);
+        } catch { resolve(true); } }),
+    };
+    window.__smokeInline = false;
+    const script = document.createElement('script'); script.textContent = 'window.__smokeInline = true'; document.head.append(script);
+    const dataScript = document.createElement('script'); dataScript.src = 'data:text/javascript,window.__smokeInline=true'; document.head.append(dataScript);
+    const image = await new Promise((resolve) => { const img = new Image(); img.onload = () => resolve(false);
+      img.onerror = () => resolve(true); img.src = 'https://example.com/pixel.png'; });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    script.remove(); dataScript.remove();
+    return { ...result, inline: !window.__smokeInline, image, violations: [...new Set(violations)].sort() };
+  })()`);
+  report.csp = csp;
+  assert.match(csp.meta ?? '', /default-src 'none'/);
+  assert.doesNotMatch(csp.meta, /unsafe-eval/);
+  for (const key of ['eval', 'fn', 'timerString', 'fetchWeb', 'fetchFile', 'blobWorker', 'inline', 'image']) {
+    assert.equal(csp[key], true, `CSP must block ${key}`);
+  }
+  for (const directive of ['connect-src', 'img-src', 'script-src-elem']) {
+    assert.ok(csp.violations.includes(directive), `expected a ${directive} violation, saw ${csp.violations}`);
+  }
+  report.checks.push('CSP: editor and worker run without violations; eval, inline/data scripts, blob workers, fetch and remote images blocked');
 
   await app.main.evaluate(`globalThis.__smokeBrowser = new __smokeElectron.BrowserWindow({ width: 1400, height: 900, show: false,
     webPreferences: { nodeIntegration: false, contextIsolation: true, partition: 'smoke-browser' } });
