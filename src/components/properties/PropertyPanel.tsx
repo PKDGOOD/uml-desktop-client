@@ -407,6 +407,7 @@ export const PropertyPanel: React.FC<PropertyPanelProps> = ({
         {problem && (
           <div className="form-error" role="alert" tabIndex={-1} ref={alertRef}>{problem.message}</div>
         )}
+        {dirty && <div className="panel-note" role="status">Not applied: these changes are not in the project, Save or recovery until you apply them.</div>}
         <button className="panel-button" onClick={() => { apply(); }} disabled={!dirty}>Apply</button>
         <button className="panel-button" onClick={cancel} disabled={!dirty}>Cancel</button>
       </div>

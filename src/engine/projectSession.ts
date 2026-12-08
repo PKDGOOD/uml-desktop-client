@@ -261,6 +261,47 @@ export class ProjectSession {
     };
   }
 
+  /**
+   * Schema-2 view for a recovery checkpoint (A08.04). Unlike `documentSnapshot`
+   * it changes nothing: keystrokes still inside the parse debounce are read as
+   * they would parse, without committing them, so checkpoints never split an
+   * undo step. Raw text, including invalid drafts, is always the latest typed.
+   */
+  recoverySnapshot(): { document: ProjectDocument; revision: number } {
+    const project = structuredClone(this.project);
+    const diagrams: Record<string, DiagramDocument> = {};
+    for (const [id, stored] of Object.entries(project.diagrams)) {
+      const open = this.sessions.get(id);
+      const pending = open?.sync.previewPendingText();
+      let model = stored;
+      const text = pending?.text ?? project.diagramTexts?.[id] ?? serializeDSL(stored);
+      let valid: boolean;
+      if (pending) {
+        valid = pending.diagram !== null;
+        if (pending.diagram) model = { ...pending.diagram, name: stored.name, viewport: stored.viewport };
+      } else if (open) {
+        valid = open.sync.getErrors().length === 0;
+      } else {
+        valid = parseCheckedDSL(text).success;
+      }
+      diagrams[id] = { model, text, textStatus: valid ? 'in-sync' : 'invalid' };
+    }
+    return {
+      document: {
+        project: {
+          id: this.projectId,
+          name: project.metadata.name,
+          createdAt: project.metadata.createdAt,
+          updatedAt: project.metadata.updatedAt,
+        },
+        tree: project.tree,
+        diagrams,
+        sharedElements: project.sharedElements,
+      },
+      revision: this.revision,
+    };
+  }
+
   markSaved(revision: number, updatedAt: string): void {
     this.savedRevision = revision;
     this.project = { ...this.project, metadata: { ...this.project.metadata, updatedAt } };

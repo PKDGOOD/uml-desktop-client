@@ -100,6 +100,21 @@ export class SyncEngine {
     return this.currentErrors.length === 0;
   }
 
+  /**
+   * What the keystrokes not yet parsed would produce, without committing them:
+   * no undo step, no callback, no change to the debounce (A08.04 checkpoints).
+   * Null when nothing is pending.
+   */
+  previewPendingText(): { text: string; diagram: DiagramData | null; errors: DSLError[] } | null {
+    const text = this.pendingText;
+    if (text === null) return null;
+    const result = parseCheckedDSL(text);
+    if (!result.success) return { text, diagram: null, errors: result.errors };
+    const diagram = deepClone(result.diagram);
+    if (this.currentDiagram) preserveIds(deepClone(this.currentDiagram), diagram);
+    return { text, diagram, errors: [] };
+  }
+
   private cancelPendingText(): void {
     if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
     this.debounceTimer = null;

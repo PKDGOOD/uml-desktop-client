@@ -17,6 +17,7 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Device history store keyed by the project ID: snapshots are kept in the app's user data folder on the desktop (localStorage in the browser) with a checksum each, and snapshots from earlier builds are copied in without changing the originals.
 - Bounded device history: two recovery checkpoints and 20 automatic snapshots per project, 500 MiB in total. Manual snapshots and the latest checkpoint are never removed automatically; when only they are left, the new snapshot is refused with the storage numbers instead.
 - Damaged history is reported and set aside unchanged instead of looking like empty history: a broken index is rebuilt from the snapshots, and a snapshot whose checksum no longer matches cannot be restored.
+- Recovery checkpoints: about a second after an edit (and at least every second during continuous typing) the open project, including invalid text drafts, is stored in device history; the status bar shows the last recovery point, or **Recovery unavailable** with a Retry button when storing fails. Unapplied property-form input is labeled **Not applied**.
 
 ### Changed
 

@@ -30,7 +30,8 @@ import { checkProjectData, readProjectFile, writeProjectFile } from './parser/pr
 import { HistoryStore, type HistoryRecord } from './engine/history/historyStore';
 import { historyBackendFor, takeSnapshot } from './engine/history/projectHistory';
 import { prepareRestore } from './engine/history/restoreSnapshot';
-import type { HistoryIpc } from './engine/history/historyBackend';
+import { RecoveryCheckpoints, type RecoveryState } from './engine/history/recoveryCheckpoints';
+import type { HistoryIpc, HistoryLocation } from './engine/history/historyBackend';
 import { version as appVersion } from '../package.json';
 import type {
   ProjectData,
@@ -121,6 +122,9 @@ const App: React.FC = () => {
   const [projectGeneration, setProjectGeneration] = useState(0);
   const [fileNotice, setFileNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const workspaceRef = useRef<ProjectSession | null>(null);
+  // A08.04: recovery checkpoints of the open session, shown apart from file status.
+  const checkpointsRef = useRef<RecoveryCheckpoints | null>(null);
+  const [recovery, setRecovery] = useState<RecoveryState>({ status: 'idle' });
   const fileBusyRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Unapplied property-form input is settled before selection, tab, save or undo move on (A05.02).
@@ -144,6 +148,7 @@ const App: React.FC = () => {
   const refreshWorkspace = useCallback(() => {
     const workspace = workspaceRef.current;
     if (!workspace) return;
+    checkpointsRef.current?.notify(workspace.revision);
     const store = useProjectStore.getState();
     setProjectData(workspace.project);
     store.setMetadata(workspace.project.metadata);
@@ -184,7 +189,18 @@ const App: React.FC = () => {
     }
     const project = checked.data.project;
     workspaceRef.current?.dispose();
-    workspaceRef.current = new ProjectSession(project, refreshWorkspace, { projectId });
+    checkpointsRef.current?.dispose();
+    const session = new ProjectSession(project, refreshWorkspace, { projectId });
+    workspaceRef.current = session;
+    checkpointsRef.current = new RecoveryCheckpoints({
+      store: history.store,
+      unavailable: history.unavailable,
+      onState: setRecovery,
+      capture: () => {
+        const { document, revision } = session.recoverySnapshot();
+        return { projectId: session.projectId, projectName: document.project.name, content: writeProjectFile(document, WRITER), revision };
+      },
+    });
     setProjectGeneration((generation) => generation + 1);
     const store = useProjectStore.getState();
     store.reset();
@@ -202,7 +218,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     replaceProject(createProject('Untitled Project'), null);
-    return () => workspaceRef.current?.dispose();
+    return () => { workspaceRef.current?.dispose(); checkpointsRef.current?.dispose(); };
   }, [replaceProject]);
 
   // Observe the actual panel, including splitter drags and view-mode changes.
@@ -798,6 +814,7 @@ const App: React.FC = () => {
         <span className="status-pill">Tool: {activeToolLabel}</span>
         <span className="app-spacer" />
         <span className="status-pill">{projectStore.dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
+        <RecoveryStatus state={recovery} location={history.store.location} onRetry={() => { void checkpointsRef.current?.retry(); }} />
         {dslErrors.length > 0 && (
           <span className="status-pill status-error">{dslErrors.length} DSL errors</span>
         )}
@@ -805,5 +822,22 @@ const App: React.FC = () => {
     </div>
   );
 };
+
+/** The last acknowledged recovery checkpoint, independent of file status (A08.04). */
+function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; location: HistoryLocation; onRetry: () => void }) {
+  if (state.status === 'unavailable') {
+    return <span className="status-pill status-error" title={state.reason}>Recovery unavailable</span>;
+  }
+  const time = state.acknowledged ? new Date(state.acknowledged.at).toLocaleTimeString() : null;
+  if (state.status === 'failed') {
+    return <span className="status-pill status-error" role="alert" title={state.error}>
+      Recovery unavailable{time ? ` (last ${time})` : ''}: {state.error} <button className="tree-action-button" onClick={onRetry}>Retry</button>
+    </span>;
+  }
+  const where = location === 'browser' ? ' in this browser' : '';
+  return <span className="status-pill" title="Recovery checkpoints are kept apart from your project file.">
+    {time ? `Recovery point${where} ${time}` : 'No recovery point yet'}{state.status === 'idle' ? '' : ' …'}
+  </span>;
+}
 
 export default App;
