@@ -89,3 +89,18 @@ describe('browser evaluation drafts (A08.10)', () => {
     expect(checkpoints.state).toEqual({ status: 'unavailable', reason: expect.stringMatching(/refused local storage/) });
   });
 });
+
+describe('browser storage already full at startup (review fix)', () => {
+  it('keeps stored history listed and deletable instead of switching to memory', async () => {
+    const storage = fakeStorage();
+    const earlier = new HistoryStore(localStorageHistoryBackend(storage));
+    const record = await earlier.put('shop', { kind: 'manual', projectName: 'Shop', content: '{}' });
+    const full = { ...storage, get length() { return storage.values.size; }, setItem() { throw new DOMException('quota', 'QuotaExceededError'); } };
+    const choice = historyBackendFor({ storage: () => full as unknown as Storage });
+    expect(choice.backend.location).toBe('browser');
+    expect(choice.unavailable).toBeUndefined();
+    const store = new HistoryStore(choice.backend);
+    expect((await store.list('shop')).records.map((entry) => entry.id)).toEqual([record.id]);
+    await expect(store.put('shop', { kind: 'manual', projectName: 'Shop', content: '{}' })).rejects.toBeInstanceOf(BrowserStorageFullError);
+  });
+});

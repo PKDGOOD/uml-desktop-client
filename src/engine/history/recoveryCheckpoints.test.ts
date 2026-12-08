@@ -184,3 +184,29 @@ describe('checkpoint of a pending diagram type change (review fix)', () => {
     expect(reopened.success ? 'ok' : reopened.errors.map((error) => error.message)).toBe('ok');
   });
 });
+
+describe('checkpoints that could not be restored (review fix)', () => {
+  it('reports a draft over the text limit as a failed checkpoint and keeps the restorable one', async () => {
+    const { checkpointCapture } = await import('./projectHistory');
+    const store = new HistoryStore(memoryHistoryBackend());
+    const session = new ProjectSession(createExampleProject('Shop'), () => {}, { projectId: 'shop' });
+    const id = Object.keys(session.project.diagrams)[0];
+    session.getSession(id);
+    const checkpoints = new RecoveryCheckpoints({
+      store, onState: () => {}, capture: () => checkpointCapture(session, { app: 'UML Studio', version: 'test' }),
+    });
+    session.editText(id, `${session.text(id)}\n// small`);
+    checkpoints.notify(session.revision);
+    await checkpoints.flush();
+    const good = session.revision;
+    expect(checkpoints.state).toMatchObject({ status: 'idle', acknowledged: { revision: good } });
+
+    for (let i = 0; i < 3; i++) {
+      session.editText(id, `${session.text(id)}\n// ${'x'.repeat(1024 * 1024)}`);
+      checkpoints.notify(session.revision);
+      await checkpoints.flush();
+    }
+    expect(checkpoints.state).toMatchObject({ status: 'failed', acknowledged: { revision: good }, error: expect.stringMatching(/cannot be kept for recovery/) });
+    expect((await store.list('shop')).records.map((record) => record.revision)).toEqual([good]);
+  });
+});

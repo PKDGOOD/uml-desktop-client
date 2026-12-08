@@ -30,7 +30,7 @@ import { ExportEngine } from './engine/exportEngine';
 import { handleSaveConflict } from './engine/saveConflict';
 import { checkProjectData, readProjectFile, writeProjectFile } from './parser/project/projectFileIO';
 import { HistoryStore, type HistoryRecord } from './engine/history/historyStore';
-import { historyBackendFor, takeSnapshot } from './engine/history/projectHistory';
+import { checkpointCapture, historyBackendFor, takeSnapshot } from './engine/history/projectHistory';
 import { prepareRestore } from './engine/history/restoreSnapshot';
 import { RecoveryCheckpoints, type RecoveryState } from './engine/history/recoveryCheckpoints';
 import type { HistoryIpc, HistoryLocation } from './engine/history/historyBackend';
@@ -198,10 +198,7 @@ const App: React.FC = () => {
       store: history.store,
       unavailable: history.unavailable,
       onState: setRecovery,
-      capture: () => {
-        const { document, revision } = session.recoverySnapshot();
-        return { projectId: session.projectId, projectName: document.project.name, content: writeProjectFile(document, WRITER), revision };
-      },
+      capture: () => checkpointCapture(session, WRITER),
     });
     setProjectGeneration((generation) => generation + 1);
     const store = useProjectStore.getState();

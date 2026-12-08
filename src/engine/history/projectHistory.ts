@@ -14,6 +14,7 @@ import type { ProjectFileWriter } from '../../types';
 import {
   ipcHistoryBackend, localStorageHistoryBackend, memoryHistoryBackend, type HistoryBackend, type HistoryIpc,
 } from './historyBackend';
+import type { CheckpointCapture } from './recoveryCheckpoints';
 import { HistoryStore, type HistoryKind, type HistoryRecord, type HistoryRetention } from './historyStore';
 
 export const HISTORY_KIND_LABELS: Record<HistoryKind, string> = {
@@ -54,14 +55,42 @@ export function historyBackendFor(environment: HistoryEnvironment): HistoryEnvir
     if (storage) {
       // Some browsers expose localStorage but refuse to use it (privacy modes, policies).
       const probe = 'uml-studio:history-probe';
-      storage.setItem(probe, '1');
-      storage.removeItem(probe);
+      try {
+        storage.setItem(probe, '1');
+        storage.removeItem(probe);
+      } catch (error) {
+        // A full storage still reads and deletes: keep it, so stored history stays
+        // listed and can be deleted to make room; new writes report the quota.
+        if (!isQuotaError(error)) throw error;
+      }
       return { backend: localStorageHistoryBackend(storage), retention: BROWSER_HISTORY_RETENTION };
     }
     return { backend: memoryHistoryBackend(), unavailable: 'This browser provides no local storage.' };
   } catch (error) {
     return { backend: memoryHistoryBackend(), unavailable: `This browser refused local storage: ${(error as Error).message}` };
   }
+}
+
+function isQuotaError(error: unknown): boolean {
+  const name = (error as { name?: string } | null)?.name;
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+}
+
+/**
+ * A recovery checkpoint of the session (A08.04), checked with the same rules as
+ * a snapshot before it is stored: a draft that could not be restored (for
+ * example text over the per-diagram limit) throws, so the checkpoint is reported
+ * as failed and never replaces a restorable one. Unlike `takeSnapshot`, it
+ * changes nothing in the session (no pending text is committed).
+ */
+export function checkpointCapture(session: ProjectSession, writer: ProjectFileWriter): CheckpointCapture {
+  const { document, revision } = session.recoverySnapshot();
+  const content = writeProjectFile(document, writer);
+  const check = readProjectFile(content, { createId: () => document.project.id, checkFileSize: false });
+  if (!check.success) {
+    throw new Error(`This version cannot be kept for recovery: ${check.errors.slice(0, 3).map((error) => error.message).join('; ')}`);
+  }
+  return { projectId: session.projectId, projectName: document.project.name, content, revision };
 }
 
 /** The project file text of the session, checked to reopen exactly as Open would read it. */
