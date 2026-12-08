@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, shell, type WebContents } from 'electron';
 import path from 'path';
 import { nativeDocumentDialogs, registerFileIOHandlers } from './fileIO';
 import { registerRecentProjectsHandlers, rememberRecentProject } from './recentProjects';
 import { DocumentService } from './documentService';
 import { DocumentHandles } from './documentHandles';
 import { appUrlMatcher, type CallerPolicy } from './ipcPolicy';
+import { guardWebContents, isAllowedExternalUrl } from './navigationPolicy';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -19,6 +20,24 @@ const callerPolicy: CallerPolicy = {
 };
 // A06.02: project files are reached only through dialog-approved handles.
 const documents = new DocumentService(nativeDocumentDialogs, new DocumentHandles(), rememberRecentProject);
+
+// A09.03: every web contents the app creates stays on the app page, opens no
+// windows and attaches no webviews; approved links open in the user's browser.
+function guard(contents: WebContents) {
+  guardWebContents({
+    setWindowOpenHandler: (handler) => contents.setWindowOpenHandler(handler),
+    on: (event: string, listener: (event: never) => void) => { contents.on(event as 'will-redirect', listener as never); },
+  }, {
+    isAppUrl: callerPolicy.isAppUrl,
+    openExternal: (url) => {
+      // Checked again here: nothing reaches the operating system unless it passed the allow-list.
+      if (!isAllowedExternalUrl(url)) return;
+      shell.openExternal(url).catch((error: unknown) => console.warn('Could not open the link:', (error as Error).message));
+    },
+    refused: (what) => console.warn(`Blocked ${what}.`),
+  });
+}
+app.on('web-contents-created', (_event, contents) => guard(contents));
 
 function createWindow() {
   mainWindow = new BrowserWindow({

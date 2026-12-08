@@ -136,7 +136,9 @@ async function launch() {
     __smokeElectron.dialog.showSaveDialog = async (_window, options) => ({ canceled: false,
       filePath: options.title === 'Export diagram' ? ${JSON.stringify(svgPath)} : ${JSON.stringify(projectPath)} });
     __smokeElectron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [${JSON.stringify(projectPath)}] });
-    __smokeElectron.dialog.showMessageBoxSync = () => 1;`, returnByValue: true });
+    __smokeElectron.dialog.showMessageBoxSync = () => 1;
+    globalThis.__smokeOpened = [];
+    __smokeElectron.shell.openExternal = async (url) => { __smokeOpened.push(url); };`, returnByValue: true });
   if (initialized.exceptionDetails) throw new Error(JSON.stringify(initialized.exceptionDetails));
   await main.send('Debugger.resume');
   const pageTarget = await until('packaged renderer', async () => (await targets(renderer))
@@ -239,6 +241,33 @@ try {
   await app.page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await screenshot(app.page, 'reopened.png');
   report.checks.push('New application process → real IPC open → resave semantic/draft equality → SVG file');
+
+  // A09.03: the app page cannot leave the app or open windows; an approved link goes to the browser.
+  const repoLink = 'https://github.com/PKDGOOD/uml-desktop-client/issues';
+  const pageCount = async () => (await targets(app.renderer)).filter((item) => item.type === 'page').length;
+  const pagesBefore = await pageCount();
+  const appHref = await app.page.evaluate('location.href');
+  const gesture = (expression) => app.page.send('Runtime.evaluate', { expression, userGesture: true, returnByValue: true });
+  await gesture(`window.__smokeWindows = [window.open('https://example.com/'), window.open(${JSON.stringify(repoLink)}),
+    window.open(location.href)].map((handle) => handle === null)`);
+  assert.deepEqual(await app.page.evaluate('window.__smokeWindows'), [true, true, true], 'window.open must return no window');
+  await gesture(`(() => { const link = document.createElement('a'); link.href = ${JSON.stringify(repoLink)};
+    document.body.append(link); link.click(); link.remove(); })()`);
+  await gesture(`location.href = 'https://example.com/'`);
+  await gesture(`location.assign('file:///etc/hosts')`);
+  await gesture(`(() => { const frame = document.createElement('iframe'); frame.id = 'smoke-frame';
+    frame.src = 'https://example.com/'; document.body.append(frame); })()`);
+  await delay(1500);
+  const after = await app.page.evaluate(`({ url: location.href, api: typeof window.electronAPI,
+    frame: (() => { try { return document.querySelector('#smoke-frame').contentWindow.location.href; } catch { return 'cross-origin'; } })() })`);
+  assert.equal(after.url, appHref, 'the app page must not navigate away');
+  assert.equal(after.api, 'object');
+  assert.equal(after.frame, 'about:blank', 'a subframe must not load a remote page');
+  await app.page.evaluate(`document.querySelector('#smoke-frame').remove()`);
+  assert.equal(await pageCount(), pagesBefore, 'no new window may appear');
+  assert.deepEqual(await app.main.evaluate('__smokeOpened'), [repoLink, repoLink],
+    'only the approved link, from window.open and from a link click, goes to the browser');
+  report.checks.push('Blocked navigation, subframe navigation and new windows; approved link routed to the browser');
 
   await app.main.evaluate(`globalThis.__smokeBrowser = new __smokeElectron.BrowserWindow({ width: 1400, height: 900, show: false,
     webPreferences: { nodeIntegration: false, contextIsolation: true, partition: 'smoke-browser' } });
