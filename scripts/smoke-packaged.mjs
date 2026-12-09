@@ -176,6 +176,15 @@ async function stop() {
   running = undefined;
 }
 
+/** Forced termination: no close question, no shutdown code. */
+async function kill() {
+  for (const socket of [...sockets]) socket.close();
+  const exited = once(running, 'exit');
+  running.kill('SIGKILL');
+  await exited;
+  running = undefined;
+}
+
 async function click(page, text, selector = 'button') {
   await until(`button ${text}`, () => page.evaluate(`(() => {
     const button = [...document.querySelectorAll(${JSON.stringify(selector)})]
@@ -390,6 +399,51 @@ try {
     report.checks.push('Clean browser project does not claim nonexistent unsaved edits');
   }
   await fs.writeFile(path.join(output, 'second-launch.log'), app.logs());
+  await stop();
+
+  // A08.05: forced termination with unsaved edits, then Keep for later and Recover as unsaved copy.
+  const savedBytes = await fs.readFile(projectPath);
+  app = await launch();
+  await click(app.page, 'Open', '.app-menubar button');
+  await until('reopened for recovery', () => app.page.evaluate(`document.querySelector('.status-bar')?.textContent.includes('5 elements')`));
+  await replaceEditor(app.page, `${source.trim()}\n// unsaved edit before a crash\n`);
+  await until('acknowledged checkpoint', () => app.page.evaluate(`/Recovery point \\d/.test(document.querySelector('.status-bar')?.textContent ?? '')`));
+  const markers = path.join(profile, 'history', '_sessions');
+  await until('session marker with the checkpoint', async () => {
+    for (const name of await fs.readdir(markers).catch(() => [])) {
+      const marker = JSON.parse(await fs.readFile(path.join(markers, name), 'utf8').catch(() => '{}'));
+      if (marker.project?.unsaved && marker.project.checkpoint && marker.project.destination === path.basename(projectPath)) return true;
+    }
+    return false;
+  });
+  await kill();
+
+  const recoveryDialog = 'dialog[open][aria-labelledby="recovery-title"]';
+  app = await launch();
+  await until('recovery offered', () => app.page.evaluate(`!!document.querySelector('${recoveryDialog}')`));
+  const offered = await app.page.evaluate(`document.querySelector('${recoveryDialog}').textContent`);
+  assert.match(offered, /Packaged 주문 QA/);
+  assert.ok(offered.includes(path.basename(projectPath)), 'the prompt names the project file');
+  await screenshot(app.page, 'recovery-offered.png');
+  await click(app.page, 'Keep for later', `${recoveryDialog} button`);
+  await until('prompt closed', () => app.page.evaluate(`!document.querySelector('${recoveryDialog}')`));
+  await kill();
+
+  app = await launch();
+  await until('recovery offered again', () => app.page.evaluate(`!!document.querySelector('${recoveryDialog}')`));
+  await click(app.page, 'Recover as unsaved copy', `${recoveryDialog} button`);
+  await until('recovered', () => app.page.evaluate(`document.querySelector('.file-notice')?.textContent.includes('as an unsaved copy')`));
+  const recovered = await app.page.evaluate(`({ dirty: !!document.querySelector('.dirty-dot'),
+    name: document.querySelector('.project-chip span')?.textContent })`);
+  assert.deepEqual(recovered, { dirty: true, name: 'Packaged 주문 QA' });
+  assert.ok((await fs.readFile(projectPath)).equals(savedBytes), 'recovery must not change the saved project file');
+  // The copy has no destination: Save asks where to save (the stubbed picker answers the same path).
+  await click(app.page, 'Save', '.app-menubar button');
+  await until('recovered copy saved', () => app.page.evaluate(`document.querySelector('.file-notice')?.textContent.includes('Project saved.')`));
+  const recoveredFile = JSON.parse(await fs.readFile(projectPath, 'utf8'));
+  assert.match(Object.values(recoveredFile.diagrams)[0].text, /unsaved edit before a crash/);
+  report.checks.push('Forced termination (SIGKILL) → recovery offered with project file and time → Keep for later → offered again → Recover as unsaved copy; saved file unchanged');
+  await fs.writeFile(path.join(output, 'recovery-launch.log'), app.logs());
   report.status = report.knownFailures.length ? 'baseline-with-known-failure' : 'passed';
 } catch (error) {
   report.status = 'failed';

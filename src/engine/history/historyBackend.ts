@@ -126,6 +126,8 @@ export interface HistoryIpc {
   remove(key: string): Promise<void>;
   move(from: string, to: string): Promise<void>;
   list(prefix: string): Promise<HistoryEntryInfo[]>;
+  /** Claim this window's session marker, which the main process removes on a clean exit (A08.05). */
+  claimSession(sessionId: string): Promise<void>;
 }
 
 /** Desktop backend: files in the app's user data folder, written by the main process. */

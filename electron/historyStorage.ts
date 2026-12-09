@@ -5,6 +5,7 @@ import { atomicWrite } from './atomicWrite';
 import { registerOperation, text, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
 import { IPC_LIMITS } from './ipcLimits';
 import { HISTORY_KEY_PATTERN } from '../src/engine/history/historyBackend';
+import { SESSION_ID_PATTERN, sessionMarkerKey } from '../src/engine/history/historyStore';
 
 // =============================================================================
 // Device history storage (A08.01)
@@ -82,6 +83,44 @@ export class HistoryFileStorage {
   }
 }
 
+/**
+ * Session markers (A08.05) of the app's windows. A window claims its session
+ * when it starts. A marker left behind tells the next start that the session
+ * did not end cleanly; one that recorded no unsaved work is removed there
+ * without a prompt. The only exit that must remove a marker with unsaved work
+ * is the user's own choice to discard it (Don't Save / Leave without saving in
+ * the A07.04 question), so that is when `discard` runs. A crash, a kill or a
+ * shutdown that skips the question leaves the marker, and the work is offered.
+ * A discarded session's marker cannot be written again by a late renderer write.
+ */
+export class SessionLeases {
+  private readonly claims = new Map<number, string>();
+  private readonly discarded = new Set<string>();
+
+  constructor(private readonly storage: Pick<HistoryFileStorage, 'remove'>) {}
+
+  claim(webContentsId: number, sessionId: string): void {
+    const key = sessionMarkerKey(sessionId);
+    if (this.discarded.has(key)) throw new Error('This session has ended');
+    this.claims.set(webContentsId, key);
+  }
+
+  /** The user chose to leave the window's unsaved work: nothing is offered for it later. */
+  async discard(webContentsId: number): Promise<void> {
+    const key = this.claims.get(webContentsId);
+    this.claims.delete(webContentsId);
+    if (!key) return;
+    this.discarded.add(key);
+    await this.storage.remove(key);
+  }
+
+  /** False for the marker of a session whose work was discarded. */
+  writable(key: string): boolean {
+    return !this.discarded.has(key);
+  }
+}
+
+const sessionId = text({ maxBytes: 80, pattern: SESSION_ID_PATTERN });
 const historyKey = text({ maxBytes: 256, pattern: HISTORY_KEY_PATTERN });
 const keyPrefix = text({ maxBytes: 256, pattern: /^[A-Za-z0-9_./-]{0,256}$/ });
 // A record holds one project file plus its metadata.
@@ -92,6 +131,7 @@ export function registerHistoryHandlers(
   policy: CallerPolicy,
   storage: HistoryFileStorage,
   ipc: IpcRegistrar = ipcMain as unknown as IpcRegistrar,
+  leases: SessionLeases = new SessionLeases(storage),
 ): void {
   registerOperation(ipc, policy, {
     channel: 'ipc:history-read', args: [historyKey], names: ['key'],
@@ -99,7 +139,11 @@ export function registerHistoryHandlers(
   });
   registerOperation(ipc, policy, {
     channel: 'ipc:history-write', args: [historyKey, entryText], names: ['key', 'content'],
-    run: (_caller, key: string, content: string) => storage.write(key, content),
+    run: async (_caller, key: string, content: string) => {
+      // A late write from a session that already ended must not bring its marker back.
+      if (!leases.writable(key)) return;
+      await storage.write(key, content);
+    },
   });
   registerOperation(ipc, policy, {
     channel: 'ipc:history-remove', args: [historyKey], names: ['key'],
@@ -112,5 +156,9 @@ export function registerHistoryHandlers(
   registerOperation(ipc, policy, {
     channel: 'ipc:history-list', args: [keyPrefix], names: ['prefix'],
     run: (_caller, prefix: string) => storage.list(prefix),
+  });
+  registerOperation(ipc, policy, {
+    channel: 'ipc:history-session', args: [sessionId], names: ['sessionId'],
+    run: (caller, id: string) => leases.claim(caller.webContentsId, id),
   });
 }

@@ -21,7 +21,7 @@ describe('A06.01 registered operations', () => {
     registerHistoryHandlers(policy, history, ipc);
     expect(channels.sort()).toEqual([
       'ipc:close-window', 'ipc:get-recent-projects', 'ipc:history-list', 'ipc:history-move', 'ipc:history-read',
-      'ipc:history-remove', 'ipc:history-write', 'ipc:open-project', 'ipc:release-document',
+      'ipc:history-remove', 'ipc:history-session', 'ipc:history-write', 'ipc:open-project', 'ipc:release-document',
       'ipc:save-export', 'ipc:save-project', 'ipc:save-project-as',
     ]);
   });
