@@ -1,6 +1,7 @@
 import type { ProjectDocument } from '../types';
 import type { SessionSnapshot } from './projectSession';
 import { handleSaveConflict, type ExternalChange } from './saveConflict';
+import type { FileRecord } from './fileStatus';
 
 // =============================================================================
 // Save contract between the editor and the project file (A07)
@@ -35,6 +36,7 @@ export interface NativeProjectFiles {
 /** What a save needs from the project session. */
 export interface SaveTarget {
   readonly dirty: boolean;
+  readonly revision: number;
   readonly projectId: string;
   adoptIdentity(projectId: string, createdAt?: string): void;
   readonly project: { metadata: { name: string } };
@@ -66,6 +68,14 @@ export interface ProjectFilesOptions {
   createId?(): string;
   /** Told whenever the destination changes, for display. */
   onDocumentChange?(document: DocumentRef | null): void;
+  /** Told whenever `saving` or `record` changes (A07.07). */
+  onStatusChange?(): void;
+}
+
+/** What the file was when the project was attached (A07.07). */
+export interface AttachInfo {
+  /** The opened file has diagrams whose DSL text has errors. */
+  textErrors?: boolean;
 }
 
 export class ProjectFiles {
@@ -84,11 +94,17 @@ export class ProjectFiles {
   private queued: Promise<SaveResult> | null = null;
   private queuedMode: 'save' | 'save-as' = 'save';
   private queuedTarget: SaveTarget | null = null;
+  private lastRecord: FileRecord | null = null;
 
   constructor(private readonly options: ProjectFilesOptions) {}
 
   get document(): DocumentRef | null {
     return this.destination;
+  }
+
+  /** The last thing known about the file, for the status bar (A07.07). */
+  get record(): FileRecord | null {
+    return this.lastRecord;
   }
 
   /** True while a save request is running or waiting to run. */
@@ -103,11 +119,14 @@ export class ProjectFiles {
    * settles as `stale`: it cannot mark the new project saved, give it a
    * destination, or write it unasked.
    */
-  attach(target: SaveTarget, document: DocumentRef | null): void {
+  attach(target: SaveTarget, document: DocumentRef | null, info: AttachInfo = {}): void {
     if (this.destination && this.destination.handle !== document?.handle) this.release(this.destination);
     this.target = target;
     this.hadFile = document !== null;
+    // An opened file holds the attached revision; a new or restored project is not in one yet.
+    this.lastRecord = document ? { kind: 'saved', revision: target.revision, textErrors: Boolean(info.textErrors) } : null;
     this.setDestination(document);
+    this.options.onStatusChange?.();
   }
 
   /**
@@ -147,10 +166,15 @@ export class ProjectFiles {
   }
 
   private start(mode: 'save' | 'save-as', target: SaveTarget | null): Promise<SaveResult> {
-    const running: Promise<SaveResult> = this.write(mode, target).finally(() => {
+    const running: Promise<SaveResult> = this.write(mode, target).then((result) => {
+      if (this.target === target) this.remember(result);
+      return result;
+    }).finally(() => {
       if (this.running === running) this.running = null;
+      this.options.onStatusChange?.();
     });
     this.running = running;
+    this.options.onStatusChange?.();
     return running;
   }
 
@@ -165,6 +189,8 @@ export class ProjectFiles {
       if (!native) {
         this.options.download(data, snapshot.document.project.name);
         // A download request has no persistence acknowledgment: the saved point stays.
+        const textErrors = Object.keys(snapshot.diagnostics).length > 0;
+        if (this.target === target) this.lastRecord = { kind: 'download', revision: snapshot.revision, textErrors };
         return { status: 'download-requested', dirty: target.dirty };
       }
       const sequence = ++this.sequence;
@@ -178,9 +204,9 @@ export class ProjectFiles {
         // A copy of a project that already has (or had) a file is a new project (P-06).
         const identity = this.hadFile ? this.newId() : target.projectId;
         const fork = identity !== target.projectId;
-        // The copy is created now. Device history is keyed by creation time and
-        // name today (A08.01 will key it by project ID), so this also starts
-        // the copy's own history instead of sharing the original's.
+        // The copy is created now. Device history is keyed by project ID
+        // (A08.01; the legacy key uses creation time and name), so the copy
+        // starts its own history instead of sharing the original's.
         if (fork) snapshot.document.project = { ...snapshot.document.project, id: identity, createdAt: new Date().toISOString() };
         const copy = fork ? this.options.serialize(snapshot.document) : data;
         const saved = await native.saveProjectAs(target.project.metadata.name, copy, sequence, snapshot.revision);
@@ -211,12 +237,26 @@ export class ProjectFiles {
       if (outcome.status !== 'saved' || outcome.sequence !== sequence || outcome.revision !== snapshot.revision) {
         return { status: 'superseded' };
       }
+      this.lastRecord = {
+        kind: 'saved', revision: snapshot.revision, at: snapshot.document.project.updatedAt,
+        textErrors: Object.keys(snapshot.diagnostics).length > 0,
+      };
       target.markSaved(snapshot.revision, snapshot.document.project.updatedAt);
       return { status: 'saved', dirty: target.dirty };
     } catch (error) {
       // A replaced project's handle is revoked; its failure is not the new project's.
       if (this.target !== target) return { status: 'stale' };
       return { status: 'failed', message: (error as Error).message };
+    }
+  }
+
+  /** Saved and download records are set where they happen; these come from the result. */
+  private remember(result: SaveResult): void {
+    if (result.status === 'conflict') this.lastRecord = { kind: 'conflict', change: result.change };
+    else if (result.status === 'failed') {
+      const last = this.lastRecord;
+      const saved = last?.kind === 'saved' ? last : last?.kind === 'failed' ? last.saved : undefined;
+      this.lastRecord = { kind: 'failed', message: result.message, saved };
     }
   }
 

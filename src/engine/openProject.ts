@@ -21,8 +21,11 @@ export interface OpenSteps {
   confirmLeave(): Promise<'continue' | 'saved' | 'stay'>;
   /** A03.09: one choice per conflicting diagram, or null when the user cancels. */
   askConflictChoices(conflicts: TextModelConflict[]): Promise<Record<string, ConflictChoice> | null>;
-  /** Replaces the active project; returns why it refused, or null. Called at most once. */
-  activate(project: ProjectData, projectId: string): string | null;
+  /**
+   * Replaces the active project; returns why it refused, or null. Called at
+   * most once. `invalidDrafts` counts diagrams whose saved text has errors.
+   */
+  activate(project: ProjectData, projectId: string, info: { invalidDrafts: number }): string | null;
   /** Marks the just-activated project unsaved. */
   markUnsaved(): void;
 }
@@ -58,7 +61,7 @@ export async function openProjectContent(content: string, steps: OpenSteps): Pro
       return { status: 'invalid', notice: `Could not open project: ${(error as Error).message}` };
     }
   }
-  const problem = steps.activate(project, projectId);
+  const problem = steps.activate(project, projectId, { invalidDrafts: invalidDrafts.length });
   if (problem) return { status: 'invalid', notice: `Could not open project: ${problem}` };
   // A migrated file is not on disk in the new format yet (ADR 0001 §3), and a
   // resolved conflict is a choice the file does not hold yet.

@@ -26,7 +26,8 @@ import { ConflictDialog } from './components/project/ConflictDialog';
 import type { ConflictChoice, TextModelConflict } from './engine/textModelConflicts';
 import { openProjectContent } from './engine/openProject';
 import { ExportEngine } from './engine/exportEngine';
-import { ProjectFiles, saveNotice, type DocumentRef, type NativeProjectFiles, type SaveResult } from './engine/projectFiles';
+import { ProjectFiles, saveNotice, type AttachInfo, type DocumentRef, type NativeProjectFiles, type SaveResult } from './engine/projectFiles';
+import { describeFileStatus, type FileStatus } from './engine/fileStatus';
 import { guardLeave, type LeaveChoice } from './engine/leaveGuard';
 import { UnsavedChangesDialog } from './components/project/UnsavedChangesDialog';
 import { checkProjectData, writeProjectFile } from './parser/project/projectFileIO';
@@ -97,6 +98,8 @@ const App: React.FC = () => {
   const diagramStore = useDiagramStore();
 
   const [projectDocument, setProjectDocument] = useState<DocumentRef | null>(null);
+  // Re-renders the file status pill when a save starts or ends (A07.07).
+  const [, setFileStatusTick] = useState(0);
   // One owner for the file destination and every save request (A07.01).
   const filesRef = useRef<ProjectFiles | null>(null);
   filesRef.current ??= new ProjectFiles({
@@ -104,6 +107,7 @@ const App: React.FC = () => {
     download: downloadProject,
     serialize: (document) => writeProjectFile(document, WRITER),
     onDocumentChange: setProjectDocument,
+    onStatusChange: () => setFileStatusTick((tick) => tick + 1),
   });
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
   const [selectedElement, setSelectedElement] = useState<DiagramElement | null>(null);
@@ -193,7 +197,9 @@ const App: React.FC = () => {
    * Swap in another project only after it passes every Open rule (A03.08). On
    * failure the current project, tree and tabs stay exactly as they were.
    */
-  const replaceProject = useCallback((candidate: ProjectData, document: DocumentRef | null, projectId?: string): string | null => {
+  const replaceProject = useCallback((
+    candidate: ProjectData, document: DocumentRef | null, projectId?: string, info: AttachInfo = {},
+  ): string | null => {
     const checked = checkProjectData(candidate);
     if (!checked.success) {
       const shown = checked.errors.slice(0, 3).map((error) => error.message).join('; ');
@@ -219,7 +225,7 @@ const App: React.FC = () => {
     if (firstId) store.openDiagram(firstId);
     // A07.08: the old handle is released, and saves still pending for the old
     // project can no longer mark this one saved or give it a destination.
-    filesRef.current!.attach(session, document);
+    filesRef.current!.attach(session, document, info);
     formGuardRef.current = null;
     setRestoreSelection(undefined);
     setSelectedElement(null);
@@ -409,7 +415,7 @@ const App: React.FC = () => {
       createId: () => crypto.randomUUID(),
       confirmLeave: () => leaveProject('open another project'),
       askConflictChoices,
-      activate: (project, projectId) => replaceProject(project, document, projectId),
+      activate: (project, projectId, { invalidDrafts }) => replaceProject(project, document, projectId, { textErrors: invalidDrafts > 0 }),
       markUnsaved: () => workspaceRef.current?.markUnsaved(),
     });
     if (result.status === 'kept') return false;
@@ -830,7 +836,13 @@ const App: React.FC = () => {
         <span className="status-pill">{activeDiagram?.connectors.length ?? 0} connectors</span>
         <span className="status-pill">Tool: {activeToolLabel}</span>
         <span className="app-spacer" />
-        <span className="status-pill">{projectStore.dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
+        <FileStatusPill status={describeFileStatus({
+          saving: filesRef.current!.saving,
+          dirty: projectStore.dirty,
+          revision: workspaceRef.current?.revision ?? 0,
+          fileName: projectDocument?.name ?? null,
+          record: filesRef.current!.record,
+        })} />
         <RecoveryStatus state={recovery} location={history.store.location} onRetry={() => { void checkpointsRef.current?.retry(); }} />
         {dslErrors.length > 0 && (
           <span className="status-pill status-error">{dslErrors.length} DSL errors</span>
@@ -839,6 +851,12 @@ const App: React.FC = () => {
     </div>
   );
 };
+
+/** The project file's status (A07.07); recovery has its own pill. */
+function FileStatusPill({ status }: { status: FileStatus }) {
+  const tone = status.tone === 'error' ? ' status-error' : status.tone === 'warning' ? ' status-warning' : '';
+  return <span className={`status-pill${tone}`} title={status.detail} data-file-status={status.tone}>{status.label}</span>;
+}
 
 /** The last acknowledged recovery checkpoint, independent of file status (A08.04). */
 function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; location: HistoryLocation; onRetry: () => void }) {
