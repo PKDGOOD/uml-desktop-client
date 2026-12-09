@@ -251,6 +251,8 @@ try {
   assert.equal(saved.diagrams[diagramId].model.elements.length, 5);
   assert.equal(saved.diagrams[diagramId].text.trim(), source.trim());
   assert.equal(await app.page.evaluate('!!document.querySelector(".dirty-dot")'), false);
+  // A07.07: the file status names the confirmed save.
+  assert.equal(await app.page.evaluate(`document.querySelector('[data-file-status]')?.textContent`), 'Saved');
   report.checks.push('New project → new diagram → real Monaco text input → IPC save → exact draft on disk');
   await fs.writeFile(path.join(output, 'first-launch.log'), app.logs());
   await stop();
@@ -375,6 +377,7 @@ try {
   } else {
     assert.equal(browserState.dirty, true, 'F5: a blocked download must retain unsaved state.');
     assert.match(browserState.notice, /Download requested.*Verify the file.*unsaved/);
+    assert.equal(await browser.evaluate(`document.querySelector('[data-file-status]')?.textContent`), 'Download requested \u2014 verify the file');
     report.checks.push('Blocked browser download preserves dirty state');
     // A07.04: in the browser, Save in the unsaved-changes question only requests a download, so New does not continue.
     await fillCreate(browser, 'New', 'Browser replaced too early');

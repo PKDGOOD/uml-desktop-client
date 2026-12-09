@@ -73,4 +73,5 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - New, Open, Examples and closing the window ask Save / Don't Save / Cancel when there are unsaved changes. Save continues only after the save is confirmed; a failed or canceled save keeps the project (and the window) open, and in the browser a download request never continues on its own.
 - An Open that fails, is refused or is canceled at any step leaves the current project, its tabs, drafts and file exactly as they were.
 - Replacing the project releases the old file, and a save still finishing for the old project can no longer mark the new one saved or write it.
+- The status bar names the file state precisely: Saved (with file name and time in the tooltip), Saved · text errors remain, Saving…, Unsaved changes, a failed save, Download requested — verify the file, or File changed outside UML Studio.
 Model/DSL information loss, containment changes, invalid property inputs, reference validation and security hardening remain open. See [known limitations](docs/known-limitations.md). These are not claimed fixed by repository preparation.

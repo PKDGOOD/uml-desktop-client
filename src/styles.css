@@ -294,6 +294,11 @@ button {
   font-weight: 700;
 }
 
+.status-warning {
+  color: var(--warning);
+  font-weight: 600;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
