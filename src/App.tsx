@@ -147,6 +147,9 @@ const App: React.FC = () => {
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 600 });
   const [fileBusy, setFileBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // A08.08: History opens on its storage view after a full-storage or recovery failure.
+  const [historyStorageView, setHistoryStorageView] = useState(false);
+  const openHistory = useCallback((storage = false) => { setHistoryStorageView(storage); setHistoryOpen(true); }, []);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [createMode, setCreateMode] = useState<'project' | 'diagram' | null>(null);
   const [projectGeneration, setProjectGeneration] = useState(0);
@@ -796,12 +799,14 @@ const App: React.FC = () => {
       {deletion && <DeleteNodeDialog impact={deletion.impact} busy={deletion.busy} error={deletion.error}
         onCancel={() => setDeletion(null)}
         onDelete={() => { void confirmDeletion(); }}
-        onOpenHistory={() => { setDeletion(null); setHistoryOpen(true); }} />}
+        onOpenHistory={() => { setDeletion(null); openHistory(true); }} />}
       {historyOpen && projectData && workspaceRef.current && <HistoryDialog
         store={history.store}
         unavailable={history.unavailable}
         projectId={workspaceRef.current.projectId}
         legacy={projectData.metadata}
+        currentSessionId={SESSION_ID}
+        manageStorage={historyStorageView}
         onClose={() => setHistoryOpen(false)}
         onCreate={async (description) => {
           const workspace = workspaceRef.current;
@@ -838,7 +843,7 @@ const App: React.FC = () => {
         >
           Redo
         </button>
-        <button className="menu-button" disabled={fileBusy} onClick={() => { void resolvePendingForm().then((proceed) => { if (proceed) setHistoryOpen(true); }); }}>History</button>
+        <button className="menu-button" disabled={fileBusy} onClick={() => { void resolvePendingForm().then((proceed) => { if (proceed) openHistory(); }); }}>History</button>
         <button className="menu-button properties-toggle" aria-expanded={propertiesOpen} onClick={() => setPropertiesOpen((open) => !open)}>Properties</button>
         <button onClick={() => handleExport('svg')} disabled={fileBusy || !activeDiagram?.elements.length || dslErrors.length > 0} className="menu-button">Export SVG</button>
         <button onClick={() => handleExport('png')} disabled={fileBusy || !activeDiagram?.elements.length || dslErrors.length > 0} className="menu-button">Export PNG</button>
@@ -968,7 +973,8 @@ const App: React.FC = () => {
         <span className="status-pill">Tool: {activeToolLabel}</span>
         <span className="app-spacer" />
         <span className="status-pill">{projectStore.dirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
-        <RecoveryStatus state={recovery} location={history.store.location} onRetry={() => { void checkpointsRef.current?.retry(); }} />
+        <RecoveryStatus state={recovery} location={history.store.location} onRetry={() => { void checkpointsRef.current?.retry(); }}
+          onManage={() => { void resolvePendingForm().then((proceed) => { if (proceed) openHistory(true); }); }} />
         {dslErrors.length > 0 && (
           <span className="status-pill status-error">{dslErrors.length} DSL errors</span>
         )}
@@ -978,7 +984,9 @@ const App: React.FC = () => {
 };
 
 /** The last acknowledged recovery checkpoint, independent of file status (A08.04). */
-function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; location: HistoryLocation; onRetry: () => void }) {
+function RecoveryStatus({ state, location, onRetry, onManage }: {
+  state: RecoveryState; location: HistoryLocation; onRetry: () => void; onManage: () => void;
+}) {
   if (state.status === 'unavailable') {
     return <span className="status-pill status-error" title={state.reason}>Recovery unavailable</span>;
   }
@@ -986,6 +994,7 @@ function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; lo
   if (state.status === 'failed') {
     return <span className="status-pill status-error" role="alert" title={state.error}>
       Recovery unavailable{time ? ` (last ${time})` : ''}: {state.error} <button className="tree-action-button" onClick={onRetry}>Retry</button>
+      {' '}<button className="tree-action-button" onClick={onManage}>Manage storage</button>
     </span>;
   }
   // A08.10: a browser checkpoint is only as durable as this browser's site storage.

@@ -96,6 +96,13 @@ button {
 .history-entry { display: flex; gap: 8px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
 .history-entry > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .history-entry small { display: block; margin-top: 5px; color: var(--text-muted); }
+.history-entry { flex-wrap: wrap; }
+.history-entry > .history-confirm { flex: 0 0 100%; }
+.history-confirm { flex-basis: 100%; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.history-confirm p { flex-basis: 100%; margin: 0; }
+.history-usage { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; margin: 8px 0; }
+.history-usage meter { flex: 1; min-width: 120px; }
+.history-storage h3 { font-size: 13px; margin: 12px 0 0; }
 .history-dialog form button { margin-top: 10px; }
 .canvas-controls { flex-wrap: wrap; max-width: calc(100% - 24px); justify-content: flex-end; }
 .canvas-floating-button:disabled { opacity: .45; cursor: default; }
