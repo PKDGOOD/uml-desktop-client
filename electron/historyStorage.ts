@@ -96,6 +96,8 @@ export class HistoryFileStorage {
 export class SessionLeases {
   private readonly claims = new Map<number, string>();
   private readonly discarded = new Set<string>();
+  /** Marker writes still running, so a discard can wait for them and remove what they wrote. */
+  private readonly writing = new Map<string, Set<Promise<unknown>>>();
 
   constructor(private readonly storage: Pick<HistoryFileStorage, 'remove'>) {}
 
@@ -111,12 +113,29 @@ export class SessionLeases {
     this.claims.delete(webContentsId);
     if (!key) return;
     this.discarded.add(key);
+    // A write that passed `writable` before this point would otherwise land after the removal.
+    await Promise.allSettled([...(this.writing.get(key) ?? [])]);
     await this.storage.remove(key);
   }
 
   /** False for the marker of a session whose work was discarded. */
   writable(key: string): boolean {
     return !this.discarded.has(key);
+  }
+
+  /** Run a write of `key` that a later `discard` waits for. Refused (skipped) once discarded. */
+  async write(key: string, run: () => Promise<void>): Promise<void> {
+    if (!this.writable(key)) return;
+    const pending = run();
+    const set = this.writing.get(key) ?? new Set<Promise<unknown>>();
+    set.add(pending);
+    this.writing.set(key, set);
+    try {
+      await pending;
+    } finally {
+      set.delete(pending);
+      if (set.size === 0) this.writing.delete(key);
+    }
   }
 }
 
@@ -140,9 +159,8 @@ export function registerHistoryHandlers(
   registerOperation(ipc, policy, {
     channel: 'ipc:history-write', args: [historyKey, entryText], names: ['key', 'content'],
     run: async (_caller, key: string, content: string) => {
-      // A late write from a session that already ended must not bring its marker back.
-      if (!leases.writable(key)) return;
-      await storage.write(key, content);
+      // A late write from a session whose work was discarded must not bring its marker back.
+      await leases.write(key, () => storage.write(key, content));
     },
   });
   registerOperation(ipc, policy, {

@@ -108,6 +108,19 @@ describe('session markers of app windows (A08.05)', () => {
     expect(await storage.read('_sessions/s-crash.json')).toBe('{}');
   });
 
+  it('a discard waits for a marker write already in flight and removes what it wrote', async () => {
+    const storage = new HistoryFileStorage(root);
+    const leases = new SessionLeases(storage);
+    leases.claim(7, 's-race');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const inFlight = leases.write('_sessions/s-race.json', async () => { await gate; await storage.write('_sessions/s-race.json', '{}'); });
+    const discarded = leases.discard(7);
+    release();
+    await Promise.all([inFlight, discarded]);
+    expect(await storage.read('_sessions/s-race.json')).toBeNull();
+  });
+
   it('refuses session IDs that are not file-name safe', () => {
     const { call } = setup();
     expect(() => call('ipc:history-session', '../x')).toThrow(/Refused/);

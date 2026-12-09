@@ -88,6 +88,18 @@ describe('interrupted-session recovery (A08.05)', () => {
     expect((await restart(entries).listSessions()).sessions).toEqual([]);
   });
 
+  it('flush reports whether the newest marker is stored', async () => {
+    const entries = new Map<string, string>();
+    const backend = memoryHistoryBackend(entries);
+    const store = new HistoryStore(backend);
+    const recorder = new SessionRecorder({ store, sessionId: 's-flush' });
+    await recorder.update({ projectId: 'shop', projectName: 'Shop', unsaved: false });
+    expect(await recorder.flush()).toBe(true);
+    backend.write = async () => { throw new Error('storage full'); };
+    await recorder.update({ projectId: 'shop', projectName: 'Shop', unsaved: true });
+    expect(await recorder.flush()).toBe(false);
+  });
+
   it('leaves running sessions and this session alone', async () => {
     const entries = new Map<string, string>();
     const other = window(entries);

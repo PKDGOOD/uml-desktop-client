@@ -92,7 +92,14 @@ const SESSION_LOCK_PREFIX = 'uml-studio-session:';
  * their whole life; null when that cannot be known. The desktop app runs one
  * instance, and the main process removes the marker of a window that closed.
  */
-async function startSessionTracking(): Promise<ReadonlySet<string> | null> {
+function startSessionTracking(): Promise<ReadonlySet<string> | null> {
+  // Once per page: StrictMode runs the startup effect twice, and the lock is held for the page's life.
+  sessionTracking ??= acquireSessionTracking();
+  return sessionTracking;
+}
+let sessionTracking: Promise<ReadonlySet<string> | null> | null = null;
+
+async function acquireSessionTracking(): Promise<ReadonlySet<string> | null> {
   const api = window.electronAPI;
   if (api) {
     await api.history.claimSession(SESSION_ID);
@@ -518,9 +525,11 @@ const App: React.FC = () => {
       const workspace = workspaceRef.current!;
       inheritedRef.current = { session: workspace, checkpoint: { ...target.project.checkpoint } };
       workspace.markUnsaved();
-      // This session's marker now names the checkpoint, so it stays protected before the old marker goes.
-      await recorderRef.current?.flush();
-      await releaseInterrupted(history.store, target).catch(() => undefined);
+      // The old marker goes only once this session's marker is stored naming the checkpoint,
+      // so the work stays offered and protected if that write fails.
+      if (recorderRef.current && await recorderRef.current.flush()) {
+        await releaseInterrupted(history.store, target).catch(() => undefined);
+      }
       const original = target.project.destination ? ` ${target.project.destination} was not changed.` : '';
       setFileNotice({ text: `Recovered ${target.project.projectName} as an unsaved copy.${original} Save to choose where to keep it.` });
       next();

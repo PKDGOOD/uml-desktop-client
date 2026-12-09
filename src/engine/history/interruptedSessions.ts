@@ -67,9 +67,10 @@ export class SessionRecorder {
     return this.pump();
   }
 
-  /** Resolves once the newest state is stored (or failed). */
-  async flush(): Promise<void> {
+  /** Resolves once the newest state is stored or failed: true only when it is stored. */
+  async flush(): Promise<boolean> {
     while (this.running) await this.running;
+    return this.written === JSON.stringify(this.desired ?? null);
   }
 
   /** Remove the marker: this session ended cleanly. No later update writes it again. */
