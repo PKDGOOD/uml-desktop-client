@@ -7,7 +7,7 @@ import { DocumentHandles } from './documentHandles';
 import { appUrlMatcher, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
 import { CLOSE_BUTTONS, SAVE_BEFORE_CLOSE, UNLOAD_BUTTONS, closeDecision, registerCloseHandlers } from './closeGuard';
 import { guardWebContents, isAllowedExternalUrl } from './navigationPolicy';
-import { HistoryFileStorage, registerHistoryHandlers } from './historyStorage';
+import { HistoryFileStorage, SessionLeases, registerHistoryHandlers } from './historyStorage';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -22,6 +22,8 @@ const callerPolicy: CallerPolicy = {
 };
 // A06.02: project files are reached only through dialog-approved handles.
 const documents = new DocumentService(nativeDocumentDialogs, new DocumentHandles(), rememberRecentProject);
+// A08.05: session markers of the app's windows; created with the history folder once the app is ready.
+let sessionLeases: SessionLeases | null = null;
 
 // A09.03: every web contents the app creates stays on the app page, opens no
 // windows and attaches no webviews; approved links open in the user's browser.
@@ -84,7 +86,11 @@ function createWindow() {
       detail: 'Choose Keep editing to return to the project and save it.',
       buttons: [...UNLOAD_BUTTONS], defaultId: 0, cancelId: 0,
     }), forClose);
-    if (decision === 'close') event.preventDefault();
+    if (decision === 'close') {
+      // A08.05: the user discarded the unsaved work, so the next start does not offer it.
+      sessionLeases?.discard(contentsId).catch((error: unknown) => console.warn('Could not remove the session marker:', (error as Error).message));
+      event.preventDefault();
+    }
     else if (decision === 'save') mainWindow.webContents.send(SAVE_BEFORE_CLOSE);
   });
 
@@ -99,14 +105,29 @@ function createWindow() {
   });
 }
 
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+}
+
 app.whenReady().then(() => {
+  if (!app.hasSingleInstanceLock()) return;
   registerFileIOHandlers(callerPolicy, documents);
   registerRecentProjectsHandlers(callerPolicy);
   registerCloseHandlers(callerPolicy, (id) => {
     for (const win of BrowserWindow.getAllWindows()) if (win.webContents.id === id) win.close();
   }, ipcMain as unknown as IpcRegistrar);
   // A08.01: device history lives in the app's own user data folder, keyed by project ID.
-  registerHistoryHandlers(callerPolicy, new HistoryFileStorage(path.join(app.getPath('userData'), 'history')));
+  // A08.05: one running instance owns that folder, so a session marker found at
+  // startup belongs to a session that is no longer running.
+  const historyStorage = new HistoryFileStorage(path.join(app.getPath('userData'), 'history'));
+  sessionLeases = new SessionLeases(historyStorage);
+  registerHistoryHandlers(callerPolicy, historyStorage, ipcMain as unknown as IpcRegistrar, sessionLeases);
   createWindow();
 });
 

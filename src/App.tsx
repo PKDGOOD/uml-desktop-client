@@ -38,6 +38,12 @@ import { checkpointCapture, historyBackendFor, takeSnapshot } from './engine/his
 import { prepareRestore } from './engine/history/restoreSnapshot';
 import { RecoveryCheckpoints, type RecoveryState } from './engine/history/recoveryCheckpoints';
 import type { HistoryIpc, HistoryLocation } from './engine/history/historyBackend';
+import {
+  SessionRecorder, createSessionId, deleteRecovery, findInterruptedSessions, readRecoveredProject, releaseInterrupted,
+  type InterruptedSession,
+} from './engine/history/interruptedSessions';
+import type { SessionCheckpoint } from './engine/history/historyStore';
+import { RecoveryDialog, type RecoveryChoice } from './components/project/RecoveryDialog';
 import { version as appVersion } from '../package.json';
 import type {
   ProjectData,
@@ -77,6 +83,39 @@ const history = (() => {
   });
   return { store: new HistoryStore(backend, { retention }), unavailable };
 })();
+
+/** This window's session (A08.05); its marker tells the next start whether work was left unsaved. */
+const SESSION_ID = createSessionId();
+const SESSION_LOCK_PREFIX = 'uml-studio-session:';
+
+/**
+ * Sessions running in other tabs of this browser, which hold a Web Lock for
+ * their whole life; null when that cannot be known. The desktop app runs one
+ * instance, and the main process removes the marker of a window that closed.
+ */
+function startSessionTracking(): Promise<ReadonlySet<string> | null> {
+  // Once per page: StrictMode runs the startup effect twice, and the lock is held for the page's life.
+  sessionTracking ??= acquireSessionTracking();
+  return sessionTracking;
+}
+let sessionTracking: Promise<ReadonlySet<string> | null> | null = null;
+
+async function acquireSessionTracking(): Promise<ReadonlySet<string> | null> {
+  const api = window.electronAPI;
+  if (api) {
+    await api.history.claimSession(SESSION_ID);
+    return new Set();
+  }
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return null;
+  // Held until the tab closes or crashes; another tab then sees this session as ended.
+  await new Promise<void>((granted) => {
+    void locks.request(`${SESSION_LOCK_PREFIX}${SESSION_ID}`, () => { granted(); return new Promise<never>(() => {}); });
+  });
+  const held = (await locks.query()).held ?? [];
+  return new Set(held.map((lock) => lock.name ?? '').filter((name) => name.startsWith(SESSION_LOCK_PREFIX))
+    .map((name) => name.slice(SESSION_LOCK_PREFIX.length)));
+}
 
 /** Tell the main process a handle is no longer used; failures do not matter. */
 function releaseDocument(document: DocumentRef | null): void {
@@ -119,6 +158,9 @@ const App: React.FC = () => {
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 600 });
   const [fileBusy, setFileBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // A08.08: History opens on its storage view after a full-storage or recovery failure.
+  const [historyStorageView, setHistoryStorageView] = useState(false);
+  const openHistory = useCallback((storage = false) => { setHistoryStorageView(storage); setHistoryOpen(true); }, []);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [createMode, setCreateMode] = useState<'project' | 'diagram' | null>(null);
   const [projectGeneration, setProjectGeneration] = useState(0);
@@ -127,6 +169,29 @@ const App: React.FC = () => {
   // A08.04: recovery checkpoints of the open session, shown apart from file status.
   const checkpointsRef = useRef<RecoveryCheckpoints | null>(null);
   const [recovery, setRecovery] = useState<RecoveryState>({ status: 'idle' });
+  // A08.05: this session's marker, and the work interrupted sessions left.
+  const recorderRef = useRef<SessionRecorder | null>(null);
+  // A checkpoint the session was loaded from (recovered or restored), until it stores its own.
+  const inheritedRef = useRef<{ session: ProjectSession; checkpoint: SessionCheckpoint } | null>(null);
+  const [interrupted, setInterrupted] = useState<{ sessions: InterruptedSession[]; busy: boolean; error?: string } | null>(null);
+  const syncMarker = useCallback(() => {
+    const recorder = recorderRef.current;
+    const workspace = workspaceRef.current;
+    if (!recorder || !workspace) return;
+    const state = checkpointsRef.current?.state;
+    const ack = state && state.status !== 'unavailable' ? state.acknowledged : undefined;
+    const inherited = inheritedRef.current?.session === workspace ? inheritedRef.current.checkpoint : undefined;
+    // A checkpoint stored under the project ID before Save As does not belong to the copy.
+    const checkpoint = ack && ack.projectId === workspace.projectId
+      ? { recordId: ack.recordId, at: ack.at, revision: ack.revision } : inherited;
+    void recorder.update({
+      projectId: workspace.projectId,
+      projectName: workspace.project.metadata.name,
+      ...(filesRef.current?.document ? { destination: filesRef.current.document.name } : {}),
+      unsaved: workspace.dirty,
+      ...(checkpoint ? { checkpoint } : {}),
+    });
+  }, []);
   // A08.09: a pending folder/diagram deletion, bound to the session it was asked for.
   const [deletion, setDeletion] = useState<{ impact: DeletionImpact; session: ProjectSession; busy: boolean; error?: string } | null>(null);
   const fileBusyRef = useRef(false);
@@ -166,6 +231,7 @@ const App: React.FC = () => {
     const workspace = workspaceRef.current;
     if (!workspace) return;
     checkpointsRef.current?.notify(workspace.revision);
+    syncMarker();
     const store = useProjectStore.getState();
     setProjectData(workspace.project);
     store.setMetadata(workspace.project.metadata);
@@ -191,7 +257,7 @@ const App: React.FC = () => {
       setSelectedElement(null);
       setSelectedConnectorId(null);
     }
-  }, []);
+  }, [syncMarker]);
 
   /**
    * Swap in another project only after it passes every Open rule (A03.08). On
@@ -215,7 +281,7 @@ const App: React.FC = () => {
     checkpointsRef.current = new RecoveryCheckpoints({
       store: history.store,
       unavailable: history.unavailable,
-      onState: setRecovery,
+      onState: (state) => { setRecovery(state); syncMarker(); },
       capture: () => checkpointCapture(session, WRITER),
     });
     setProjectGeneration((generation) => generation + 1);
@@ -233,7 +299,43 @@ const App: React.FC = () => {
     setActiveTool(null);
     refreshWorkspace();
     return null;
-  }, [refreshWorkspace]);
+  }, [refreshWorkspace, syncMarker]);
+
+  useEffect(() => { syncMarker(); }, [projectDocument, syncMarker]);
+
+  // A08.05: start this session's marker, then offer what interrupted sessions left.
+  useEffect(() => {
+    if (history.unavailable) return;
+    let canceled = false;
+    void (async () => {
+      let live: ReadonlySet<string> | null;
+      try {
+        live = await startSessionTracking();
+      } catch (error) {
+        console.warn('Interrupted-session recovery is off:', (error as Error).message);
+        return;
+      }
+      if (canceled) return;
+      recorderRef.current = new SessionRecorder({
+        store: history.store, sessionId: SESSION_ID,
+        onError: (error) => console.warn('Could not store the session marker:', error.message),
+      });
+      syncMarker();
+      // Without a way to tell other tabs' running sessions apart, offer nothing.
+      if (live === null) return;
+      try {
+        const scan = await findInterruptedSessions(history.store, { currentSessionId: SESSION_ID, liveSessionIds: live });
+        if (canceled) return;
+        if (scan.sessions.length > 0) setInterrupted({ sessions: scan.sessions, busy: false });
+        if (scan.problems.length > 0) {
+          setFileNotice({ text: `Some recovery data was damaged or missing and was set aside: ${scan.problems.map((problem) => problem.reason).join('; ')}.`, error: true });
+        }
+      } catch (error) {
+        setFileNotice({ text: `Could not check for interrupted work: ${(error as Error).message}`, error: true });
+      }
+    })();
+    return () => { canceled = true; };
+  }, [syncMarker]);
 
   useEffect(() => {
     replaceProject(createProject('Untitled Project'), null);
@@ -393,10 +495,54 @@ const App: React.FC = () => {
     const problem = replaceProject(project, filesRef.current!.document, workspace.projectId);
     // The dialog stays open and shows why; the current project is untouched.
     if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
+    // Until its first checkpoint, the restored work is the snapshot itself (A08.05).
+    if (workspaceRef.current) inheritedRef.current = { session: workspaceRef.current, checkpoint: { recordId: record.id, at: record.createdAt } };
     workspaceRef.current?.markUnsaved();
     setHistoryOpen(false);
     setFileNotice({ text: 'Snapshot restored as unsaved changes. Your previous work is in History (Before restore). Save to update your project file.' });
   }, [replaceProject]);
+
+  // A08.05: Recover as unsaved copy / Keep for later / Delete recovery for the first interrupted session.
+  const handleRecoveryChoice = useCallback(async (choice: RecoveryChoice) => {
+    const current = interrupted;
+    const target = current?.sessions[0];
+    if (!current || !target || current.busy) return;
+    const next = () => setInterrupted(current.sessions.length > 1 ? { sessions: current.sessions.slice(1), busy: false } : null);
+    if (choice === 'later') {
+      next();
+      return;
+    }
+    setInterrupted({ ...current, busy: true, error: undefined });
+    try {
+      if (choice === 'delete') {
+        await deleteRecovery(history.store, target);
+        setFileNotice({ text: `Deleted the recovery copy of ${target.project.projectName}.` });
+        next();
+        return;
+      }
+      if (fileBusyRef.current || !(await resolvePendingForm()) || !(await confirmLeave('recover the interrupted work'))) {
+        setInterrupted({ ...current, busy: false });
+        return;
+      }
+      const project = await readRecoveredProject(history.store, target);
+      // No file destination: Save asks where to save, so the original file is never overwritten by recovery.
+      const problem = replaceProject(project, null, target.project.projectId);
+      if (problem) throw new Error(`The recovered work cannot be opened: ${problem}`);
+      const workspace = workspaceRef.current!;
+      inheritedRef.current = { session: workspace, checkpoint: { ...target.project.checkpoint } };
+      workspace.markUnsaved();
+      // The old marker goes only once this session's marker is stored naming the checkpoint,
+      // so the work stays offered and protected if that write fails.
+      if (recorderRef.current && await recorderRef.current.flush()) {
+        await releaseInterrupted(history.store, target).catch(() => undefined);
+      }
+      const original = target.project.destination ? ` ${target.project.destination} was not changed.` : '';
+      setFileNotice({ text: `Recovered ${target.project.projectName} as an unsaved copy.${original} Save to choose where to keep it.` });
+      next();
+    } catch (error) {
+      setInterrupted({ ...current, busy: false, error: (error as Error).message });
+    }
+  }, [confirmLeave, interrupted, replaceProject, resolvePendingForm]);
 
   // A03.09: the open waits here while the user chooses between stored text and diagram.
   const [conflictReview, setConflictReview] = useState<{
@@ -655,6 +801,9 @@ const App: React.FC = () => {
 
   return (
     <div className="app-shell">
+      {interrupted && interrupted.sessions[0] && !leavePrompt && <RecoveryDialog session={interrupted.sessions[0]}
+        remaining={interrupted.sessions.length - 1} busy={interrupted.busy} error={interrupted.error}
+        browser={!window.electronAPI} onChoose={(choice) => { void handleRecoveryChoice(choice); }} />}
       {leavePrompt && <UnsavedChangesDialog projectName={projectData?.metadata.name ?? ''} action={leavePrompt.action}
         browser={!window.electronAPI} onChoose={(choice) => { leavePrompt.resolve(choice); setLeavePrompt(null); }} />}
       {formPrompt && <PendingFormDialog label={formPrompt.label}
@@ -665,12 +814,14 @@ const App: React.FC = () => {
       {deletion && <DeleteNodeDialog impact={deletion.impact} busy={deletion.busy} error={deletion.error}
         onCancel={() => setDeletion(null)}
         onDelete={() => { void confirmDeletion(); }}
-        onOpenHistory={() => { setDeletion(null); setHistoryOpen(true); }} />}
+        onOpenHistory={() => { setDeletion(null); openHistory(true); }} />}
       {historyOpen && projectData && workspaceRef.current && <HistoryDialog
         store={history.store}
         unavailable={history.unavailable}
         projectId={workspaceRef.current.projectId}
         legacy={projectData.metadata}
+        currentSessionId={SESSION_ID}
+        manageStorage={historyStorageView}
         onClose={() => setHistoryOpen(false)}
         onCreate={async (description) => {
           const workspace = workspaceRef.current;
@@ -707,7 +858,7 @@ const App: React.FC = () => {
         >
           Redo
         </button>
-        <button className="menu-button" disabled={fileBusy} onClick={() => { void resolvePendingForm().then((proceed) => { if (proceed) setHistoryOpen(true); }); }}>History</button>
+        <button className="menu-button" disabled={fileBusy} onClick={() => { void resolvePendingForm().then((proceed) => { if (proceed) openHistory(); }); }}>History</button>
         <button className="menu-button properties-toggle" aria-expanded={propertiesOpen} onClick={() => setPropertiesOpen((open) => !open)}>Properties</button>
         <button onClick={() => handleExport('svg')} disabled={fileBusy || !activeDiagram?.elements.length || dslErrors.length > 0} className="menu-button">Export SVG</button>
         <button onClick={() => handleExport('png')} disabled={fileBusy || !activeDiagram?.elements.length || dslErrors.length > 0} className="menu-button">Export PNG</button>
@@ -843,7 +994,8 @@ const App: React.FC = () => {
           fileName: projectDocument?.name ?? null,
           record: filesRef.current!.record,
         })} />
-        <RecoveryStatus state={recovery} location={history.store.location} onRetry={() => { void checkpointsRef.current?.retry(); }} />
+        <RecoveryStatus state={recovery} location={history.store.location} onRetry={() => { void checkpointsRef.current?.retry(); }}
+          onManage={() => { void resolvePendingForm().then((proceed) => { if (proceed) openHistory(true); }); }} />
         {dslErrors.length > 0 && (
           <span className="status-pill status-error">{dslErrors.length} DSL errors</span>
         )}
@@ -859,7 +1011,9 @@ function FileStatusPill({ status }: { status: FileStatus }) {
 }
 
 /** The last acknowledged recovery checkpoint, independent of file status (A08.04). */
-function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; location: HistoryLocation; onRetry: () => void }) {
+function RecoveryStatus({ state, location, onRetry, onManage }: {
+  state: RecoveryState; location: HistoryLocation; onRetry: () => void; onManage: () => void;
+}) {
   if (state.status === 'unavailable') {
     return <span className="status-pill status-error" title={state.reason}>Recovery unavailable</span>;
   }
@@ -867,6 +1021,7 @@ function RecoveryStatus({ state, location, onRetry }: { state: RecoveryState; lo
   if (state.status === 'failed') {
     return <span className="status-pill status-error" role="alert" title={state.error}>
       Recovery unavailable{time ? ` (last ${time})` : ''}: {state.error} <button className="tree-action-button" onClick={onRetry}>Retry</button>
+      {' '}<button className="tree-action-button" onClick={onManage}>Manage storage</button>
     </span>;
   }
   // A08.10: a browser checkpoint is only as durable as this browser's site storage.

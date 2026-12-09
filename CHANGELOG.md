@@ -18,6 +18,8 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Bounded device history: two recovery checkpoints and 20 automatic snapshots per project, 500 MiB in total. Manual snapshots and the latest checkpoint are never removed automatically; when only they are left, the new snapshot is refused with the storage numbers instead.
 - Damaged history is reported and set aside unchanged instead of looking like empty history: a broken index is rebuilt from the snapshots, and a snapshot whose checksum no longer matches cannot be restored.
 - Recovery checkpoints: about a second after an edit (and at least every second during continuous typing) the open project, including invalid text drafts, is stored in device history; the status bar shows the last recovery point, or **Recovery unavailable** with a Retry button when storing fails. Unapplied property-form input is labeled **Not applied**.
+- After the app closes unexpectedly with unsaved changes, the next start offers the last recovery point: **Recover as unsaved copy** (the project file is not changed; Save asks where to save), **Keep for later** (asked again next start) or **Delete recovery** after a confirmation. The prompt shows the project, its file and the time. Recovery points of interrupted sessions are never removed automatically. The desktop app now runs a single instance.
+- History shows how much device storage it uses and, when storage is nearly full or a snapshot is refused, what each project's history uses, with explicit deletion of damaged items or a whole project's history. Every deletion first shows its size and what is lost; snapshots say why they are protected.
 
 ### Changed
 

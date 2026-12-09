@@ -90,6 +90,32 @@ export interface HistoryListing {
    * listings. Non-empty means history was damaged: it is never shown as empty.
    */
   quarantined: HistoryEntryInfo[];
+  /** Records a session marker names (A08.05): retention never removes them. */
+  pins: { recordId: string; sessionId: string }[];
+}
+
+/** One project's share of history storage (A08.08). */
+export interface ProjectStorage {
+  key: string;
+  /** From the project's index; missing when the index cannot be read. */
+  projectId?: string;
+  projectName?: string;
+  latestAt?: string;
+  records: number;
+  bytes: number;
+  /** Bytes retention will never remove: manual snapshots, the latest checkpoint and pinned records. */
+  protectedBytes: number;
+  quarantined: number;
+  quarantinedBytes: number;
+  /** Session markers of other sessions that name this project's records (interrupted work). */
+  recoveries: number;
+  readable: boolean;
+}
+
+export interface StorageSummary {
+  usedBytes: number;
+  limitBytes: number;
+  projects: ProjectStorage[];
 }
 
 /** A record whose data is damaged. It was set aside and cannot be restored. */
@@ -144,6 +170,84 @@ export interface HistoryStoreOptions {
 }
 
 /** A record removed by retention, reported so callers can tell the user. */
+/**
+ * Session markers (A08.05). Each running window keeps one entry under
+ * `_sessions/` naming the project it has open, its destination file, whether
+ * it has unsaved work and its latest acknowledged recovery checkpoint. A clean
+ * exit removes the entry; one left behind by an interrupted session is how the
+ * next start finds work to offer. While a marker names a checkpoint, retention
+ * never removes that record (it is pinned); only an explicit deletion does.
+ */
+export const SESSION_MARKER_FORMAT = 'uml-studio-session';
+export const SESSIONS_KEY = '_sessions';
+export const SESSION_ID_PATTERN = /^[A-Za-z0-9-]{1,80}$/;
+
+export interface SessionCheckpoint {
+  recordId: string;
+  /** ISO time the checkpoint was stored. */
+  at: string;
+  revision?: number;
+}
+
+export interface SessionProject {
+  projectId: string;
+  projectName: string;
+  /** The project file's name, when the project has one; never a path. */
+  destination?: string;
+  /** True while the project has changes that are not in its file. */
+  unsaved: boolean;
+  checkpoint?: SessionCheckpoint;
+}
+
+export interface SessionMarker {
+  format: typeof SESSION_MARKER_FORMAT;
+  version: typeof HISTORY_STORE_VERSION;
+  sessionId: string;
+  startedAt: string;
+  updatedAt: string;
+  project?: SessionProject;
+}
+
+export interface SessionListing {
+  sessions: SessionMarker[];
+  /** Damaged markers found by this call; they were set aside unchanged. */
+  problems: HistoryProblem[];
+}
+
+export function sessionMarkerKey(sessionId: string): string {
+  if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error(`Invalid session ID: ${sessionId}`);
+  return `${SESSIONS_KEY}/${sessionId}.json`;
+}
+
+export function parseSessionMarker(text: string, sessionId: string): SessionMarker | string {
+  let json: unknown;
+  try { json = JSON.parse(text); } catch { return 'it is not valid JSON'; }
+  if (!isPlainObject(json) || json.format !== SESSION_MARKER_FORMAT || json.version !== HISTORY_STORE_VERSION) return 'it is not a session marker';
+  if (json.sessionId !== sessionId) return 'it names another session';
+  if (typeof json.startedAt !== 'string' || typeof json.updatedAt !== 'string') return 'its times are missing';
+  const project = json.project;
+  if (project !== undefined) {
+    if (!isPlainObject(project) || typeof project.projectId !== 'string' || project.projectId.length === 0
+      || typeof project.projectName !== 'string' || typeof project.unsaved !== 'boolean'
+      || (project.destination !== undefined && typeof project.destination !== 'string')) return 'its project is malformed';
+    const checkpoint = project.checkpoint;
+    if (checkpoint !== undefined && (!isPlainObject(checkpoint) || typeof checkpoint.recordId !== 'string'
+      || typeof checkpoint.at !== 'string' || (checkpoint.revision !== undefined && typeof checkpoint.revision !== 'number'))) {
+      return 'its checkpoint is malformed';
+    }
+  }
+  return json as unknown as SessionMarker;
+}
+
+const STORAGE_KEY = /^[A-Za-z0-9-][A-Za-z0-9_-]{0,79}$/;
+function checkStorageKey(key: string): string {
+  if (!STORAGE_KEY.test(key)) throw new Error(`Invalid project history key: ${key}`);
+  return key;
+}
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export interface PrunedRecord {
   projectId: string;
   record: HistoryRecord;
@@ -154,9 +258,10 @@ export async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-const SAFE_PROJECT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+// Keys starting with `_` are reserved for the store's own entries (`_sessions`).
+const SAFE_PROJECT_KEY = /^[A-Za-z0-9-][A-Za-z0-9_-]{0,63}$/;
 
-/** A file-name-safe key for a project ID; other IDs are hashed. */
+/** A file-name-safe key for a project ID; other IDs (and IDs starting with `_`) are hashed. */
 export async function projectKey(projectId: string): Promise<string> {
   if (projectId.length === 0) throw new Error('A project ID is required for history');
   return SAFE_PROJECT_KEY.test(projectId) ? projectId : `h-${(await sha256Hex(projectId)).slice(0, 48)}`;
@@ -243,8 +348,11 @@ export class HistoryStore {
         if (removed.some((victim) => victim.key === key)) await this.writeIndex(key, index).catch(() => undefined);
         throw error;
       }
-      // Older checkpoints beyond the kept number go once the new one is stored.
-      const later = index.records.filter((entry) => entry.kind === 'checkpoint').slice(this.retention.checkpointsPerProject);
+      // Older checkpoints beyond the kept number go once the new one is stored,
+      // except one a session marker still names (an interrupted session's work).
+      const pinned = await this.pinnedRecords();
+      const later = index.records.filter((entry) => entry.kind === 'checkpoint').slice(this.retention.checkpointsPerProject)
+        .filter((entry) => !pinned.has(`${key}/${entry.id}`));
       for (const old of later) await this.removeRecord(key, old.id, index);
       this.lastPruned = [
         ...pruned.map((victim) => ({ projectId: victim.projectId, record: victim.record })),
@@ -269,6 +377,7 @@ export class HistoryStore {
         importedLegacy: [...(index.importedLegacy ?? [])],
         problems,
         quarantined: (await this.backend.list(`${key}/quarantine/`)).map((entry) => ({ ...entry, key: entry.key.slice(key.length + 1) })),
+        pins: await this.pinsOf(key),
       };
     });
   }
@@ -324,6 +433,151 @@ export class HistoryStore {
     });
   }
 
+  /** Store this session's marker, replacing the previous one. */
+  writeSession(marker: SessionMarker): Promise<void> {
+    return this.exclusive(async () => {
+      await this.backend.write(sessionMarkerKey(marker.sessionId), JSON.stringify(marker));
+    });
+  }
+
+  /** Remove a session's marker; the records it pinned stay, unpinned. */
+  removeSession(sessionId: string): Promise<void> {
+    return this.exclusive(async () => { await this.backend.remove(sessionMarkerKey(sessionId)); });
+  }
+
+  /** Every stored session marker. A damaged one is set aside under `_sessions/quarantine/` and reported. */
+  listSessions(): Promise<SessionListing> {
+    return this.exclusive(async () => {
+      const { markers, damaged } = await this.readSessions();
+      const problems: HistoryProblem[] = [];
+      for (const { name, reason } of damaged) {
+        problems.push({ entry: `${SESSIONS_KEY}/${name}`, reason, quarantinedAs: await this.quarantine(SESSIONS_KEY, name) });
+      }
+      return { sessions: markers, problems };
+    });
+  }
+
+  private async readSessions(): Promise<{ markers: SessionMarker[]; damaged: { name: string; reason: string }[] }> {
+    const markers: SessionMarker[] = [];
+    const damaged: { name: string; reason: string }[] = [];
+    for (const entry of await this.backend.list(`${SESSIONS_KEY}/`)) {
+      const name = entry.key.slice(SESSIONS_KEY.length + 1);
+      if (name.startsWith('quarantine/')) continue;
+      const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : '';
+      const text = await this.backend.read(entry.key);
+      if (text === null) continue;
+      const parsed = SESSION_ID_PATTERN.test(id) ? parseSessionMarker(text, id) : 'its name is not a session ID';
+      if (typeof parsed === 'string') damaged.push({ name, reason: parsed });
+      else markers.push(parsed);
+    }
+    return { markers, damaged };
+  }
+
+  private async pinsOf(key: string): Promise<{ recordId: string; sessionId: string }[]> {
+    const pins: { recordId: string; sessionId: string }[] = [];
+    for (const marker of (await this.readSessions()).markers) {
+      const project = marker.project;
+      if (project?.checkpoint && await projectKey(project.projectId) === key) pins.push({ recordId: project.checkpoint.recordId, sessionId: marker.sessionId });
+    }
+    return pins;
+  }
+
+  /**
+   * After an explicit deletion: remove the markers of other sessions that named
+   * the record, so their (now gone) work is no longer offered for recovery.
+   */
+  releasePins(projectId: string, recordId: string, keepSessionId?: string): Promise<void> {
+    return this.exclusive(async () => {
+      const key = await projectKey(projectId);
+      for (const pin of await this.pinsOf(key)) {
+        if (pin.recordId === recordId && pin.sessionId !== keepSessionId) await this.backend.remove(sessionMarkerKey(pin.sessionId));
+      }
+    });
+  }
+
+  /** Every project's share of storage, for the management view (A08.08). Reads only; repairs nothing. */
+  storageSummary(currentSessionId?: string): Promise<StorageSummary> {
+    return this.exclusive(async () => {
+      const entries = await this.backend.list();
+      const pinned = await this.pinnedRecords();
+      const markers = (await this.readSessions()).markers;
+      const byKey = new Map<string, HistoryEntryInfo[]>();
+      for (const entry of entries) {
+        const key = entry.key.split('/')[0];
+        if (key.startsWith('_')) continue;
+        byKey.set(key, [...(byKey.get(key) ?? []), entry]);
+      }
+      const projects: ProjectStorage[] = [];
+      for (const [key, own] of byKey) {
+        const index = await this.tryReadIndex(key);
+        const sizes = new Map(own.map((entry) => [entry.key, entry.bytes]));
+        const quarantined = own.filter((entry) => entry.key.startsWith(`${key}/quarantine/`));
+        const latestCheckpoint = index?.records.filter((entry) => entry.kind === 'checkpoint').sort(byNewest)[0];
+        const protectedBytes = (index?.records ?? [])
+          .filter((entry) => entry.kind === 'manual' || entry === latestCheckpoint || pinned.has(`${key}/${entry.id}`))
+          .reduce((sum, entry) => sum + (sizes.get(`${key}/${entry.id}.json`) ?? 0), 0);
+        let recoveries = 0;
+        for (const marker of markers) {
+          if (marker.sessionId !== currentSessionId && marker.project?.unsaved && marker.project.checkpoint
+            && await projectKey(marker.project.projectId) === key) recoveries++;
+        }
+        const newest = index?.records.slice().sort(byNewest)[0];
+        projects.push({
+          key,
+          ...(index ? { projectId: index.projectId } : {}),
+          ...(newest ? { projectName: newest.projectName, latestAt: newest.createdAt } : {}),
+          records: index?.records.length ?? 0,
+          bytes: own.reduce((sum, entry) => sum + entry.bytes, 0),
+          protectedBytes,
+          quarantined: quarantined.length,
+          quarantinedBytes: quarantined.reduce((sum, entry) => sum + entry.bytes, 0),
+          recoveries,
+          readable: index !== null,
+        });
+      }
+      projects.sort((a, b) => b.bytes - a.bytes || a.key.localeCompare(b.key));
+      return { usedBytes: entries.reduce((sum, entry) => sum + entry.bytes, 0), limitBytes: this.retention.totalBytes, projects };
+    });
+  }
+
+  /** Delete the damaged items set aside for a project (A08.08). Explicit only; nothing else is touched. */
+  removeQuarantined(key: string): Promise<number> {
+    return this.exclusive(async () => {
+      const entries = await this.backend.list(`${checkStorageKey(key)}/quarantine/`);
+      for (const entry of entries) await this.backend.remove(entry.key);
+      return entries.length;
+    });
+  }
+
+  /**
+   * Delete all history of one project, including protected snapshots and
+   * recovery copies of other sessions (their markers go too). Explicit only.
+   */
+  removeProjectHistory(key: string, keepSessionId?: string): Promise<void> {
+    return this.exclusive(async () => {
+      checkStorageKey(key);
+      for (const marker of (await this.readSessions()).markers) {
+        if (marker.sessionId !== keepSessionId && marker.project && await projectKey(marker.project.projectId) === key) {
+          await this.backend.remove(sessionMarkerKey(marker.sessionId));
+        }
+      }
+      // Records before the index, so an interruption leaves an index the next listing repairs.
+      const entries = await this.backend.list(`${key}/`);
+      for (const entry of entries.filter((item) => item.key !== `${key}/index.json`)) await this.backend.remove(entry.key);
+      await this.backend.remove(`${key}/index.json`);
+    });
+  }
+
+  /** `<project key>/<record id>` of every checkpoint a session marker names; retention keeps them. */
+  private async pinnedRecords(): Promise<Set<string>> {
+    const pinned = new Set<string>();
+    for (const marker of (await this.readSessions()).markers) {
+      const project = marker.project;
+      if (project?.checkpoint) pinned.add(`${await projectKey(project.projectId)}/${project.checkpoint.recordId}`);
+    }
+    return pinned;
+  }
+
   /** Bytes used by all history on this backend, and per project key. */
   async usage(): Promise<{ totalBytes: number; byProject: Record<string, number> }> {
     const entries = await this.backend.list();
@@ -345,8 +599,10 @@ export class HistoryStore {
    */
   private async planRetention(key: string, index: HistoryIndexFile, record: HistoryRecord, storedBytes: number): Promise<PlannedRemoval[]> {
     const planned: PlannedRemoval[] = [];
+    const pinned = await this.pinnedRecords();
+    const isPinned = (projectKeyValue: string, entry: HistoryRecord) => pinned.has(`${projectKeyValue}/${entry.id}`);
     if (isProtectiveKind(record.kind)) {
-      const automatic = index.records.filter((entry) => isProtectiveKind(entry.kind)).sort(byNewest);
+      const automatic = index.records.filter((entry) => isProtectiveKind(entry.kind) && !isPinned(key, entry)).sort(byNewest);
       for (const old of automatic.slice(Math.max(0, this.retention.automaticPerProject - 1))) {
         planned.push({ key, projectId: index.projectId, record: old });
       }
@@ -362,13 +618,14 @@ export class HistoryStore {
     if (used - plannedBytes() + needed <= this.retention.totalBytes) return planned;
 
     const candidates: PlannedRemoval[] = [];
-    const projects = new Set(entries.map((entry) => entry.key.split('/')[0]));
+    // `_`-prefixed keys are the store's own entries, not projects.
+    const projects = new Set(entries.map((entry) => entry.key.split('/')[0]).filter((name) => !name.startsWith('_')));
     for (const other of projects) {
       const otherIndex = other === key ? index : await this.tryReadIndex(other);
       if (!otherIndex) continue; // an unreadable index is never pruned from
       const latestCheckpoint = otherIndex.records.filter((entry) => entry.kind === 'checkpoint').sort(byNewest)[0];
       for (const entry of otherIndex.records) {
-        if (entry.kind === 'manual' || entry === latestCheckpoint) continue;
+        if (entry.kind === 'manual' || entry === latestCheckpoint || isPinned(other, entry)) continue;
         if (planned.some((victim) => victim.key === other && victim.record.id === entry.id)) continue;
         candidates.push({ key: other, projectId: otherIndex.projectId, record: entry });
       }

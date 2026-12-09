@@ -17,6 +17,8 @@
 import type { HistoryStore } from './historyStore';
 
 export interface RecoveryAck {
+  /** The project the checkpoint was stored under (Save As gives the session a new one). */
+  projectId: string;
   revision: number;
   /** ISO time the checkpoint was stored. */
   at: string;
@@ -141,7 +143,7 @@ export class RecoveryCheckpoints {
           content: capture.content,
           revision: capture.revision,
         });
-        this.acknowledged = { revision: capture.revision, at: record.createdAt, recordId: record.id };
+        this.acknowledged = { projectId: capture.projectId, revision: capture.revision, at: record.createdAt, recordId: record.id };
         this.error = undefined;
       } catch (error) {
         this.error = (error as Error).message;
