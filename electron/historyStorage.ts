@@ -5,6 +5,7 @@ import { atomicWrite } from './atomicWrite';
 import { registerOperation, text, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
 import { IPC_LIMITS } from './ipcLimits';
 import { HISTORY_KEY_PATTERN } from '../src/engine/history/historyBackend';
+import { SESSION_ID_PATTERN, sessionMarkerKey } from '../src/engine/history/historyStore';
 
 // =============================================================================
 // Device history storage (A08.01)
@@ -82,6 +83,63 @@ export class HistoryFileStorage {
   }
 }
 
+/**
+ * Session markers (A08.05) of the app's windows. A window claims its session
+ * when it starts. A marker left behind tells the next start that the session
+ * did not end cleanly; one that recorded no unsaved work is removed there
+ * without a prompt. The only exit that must remove a marker with unsaved work
+ * is the user's own choice to discard it (Don't Save / Leave without saving in
+ * the A07.04 question), so that is when `discard` runs. A crash, a kill or a
+ * shutdown that skips the question leaves the marker, and the work is offered.
+ * A discarded session's marker cannot be written again by a late renderer write.
+ */
+export class SessionLeases {
+  private readonly claims = new Map<number, string>();
+  private readonly discarded = new Set<string>();
+  /** Marker writes still running, so a discard can wait for them and remove what they wrote. */
+  private readonly writing = new Map<string, Set<Promise<unknown>>>();
+
+  constructor(private readonly storage: Pick<HistoryFileStorage, 'remove'>) {}
+
+  claim(webContentsId: number, sessionId: string): void {
+    const key = sessionMarkerKey(sessionId);
+    if (this.discarded.has(key)) throw new Error('This session has ended');
+    this.claims.set(webContentsId, key);
+  }
+
+  /** The user chose to leave the window's unsaved work: nothing is offered for it later. */
+  async discard(webContentsId: number): Promise<void> {
+    const key = this.claims.get(webContentsId);
+    this.claims.delete(webContentsId);
+    if (!key) return;
+    this.discarded.add(key);
+    // A write that passed `writable` before this point would otherwise land after the removal.
+    await Promise.allSettled([...(this.writing.get(key) ?? [])]);
+    await this.storage.remove(key);
+  }
+
+  /** False for the marker of a session whose work was discarded. */
+  writable(key: string): boolean {
+    return !this.discarded.has(key);
+  }
+
+  /** Run a write of `key` that a later `discard` waits for. Refused (skipped) once discarded. */
+  async write(key: string, run: () => Promise<void>): Promise<void> {
+    if (!this.writable(key)) return;
+    const pending = run();
+    const set = this.writing.get(key) ?? new Set<Promise<unknown>>();
+    set.add(pending);
+    this.writing.set(key, set);
+    try {
+      await pending;
+    } finally {
+      set.delete(pending);
+      if (set.size === 0) this.writing.delete(key);
+    }
+  }
+}
+
+const sessionId = text({ maxBytes: 80, pattern: SESSION_ID_PATTERN });
 const historyKey = text({ maxBytes: 256, pattern: HISTORY_KEY_PATTERN });
 const keyPrefix = text({ maxBytes: 256, pattern: /^[A-Za-z0-9_./-]{0,256}$/ });
 // A record holds one project file plus its metadata.
@@ -92,6 +150,7 @@ export function registerHistoryHandlers(
   policy: CallerPolicy,
   storage: HistoryFileStorage,
   ipc: IpcRegistrar = ipcMain as unknown as IpcRegistrar,
+  leases: SessionLeases = new SessionLeases(storage),
 ): void {
   registerOperation(ipc, policy, {
     channel: 'ipc:history-read', args: [historyKey], names: ['key'],
@@ -99,7 +158,10 @@ export function registerHistoryHandlers(
   });
   registerOperation(ipc, policy, {
     channel: 'ipc:history-write', args: [historyKey, entryText], names: ['key', 'content'],
-    run: (_caller, key: string, content: string) => storage.write(key, content),
+    run: async (_caller, key: string, content: string) => {
+      // A late write from a session whose work was discarded must not bring its marker back.
+      await leases.write(key, () => storage.write(key, content));
+    },
   });
   registerOperation(ipc, policy, {
     channel: 'ipc:history-remove', args: [historyKey], names: ['key'],
@@ -112,5 +174,9 @@ export function registerHistoryHandlers(
   registerOperation(ipc, policy, {
     channel: 'ipc:history-list', args: [keyPrefix], names: ['prefix'],
     run: (_caller, prefix: string) => storage.list(prefix),
+  });
+  registerOperation(ipc, policy, {
+    channel: 'ipc:history-session', args: [sessionId], names: ['sessionId'],
+    run: (caller, id: string) => leases.claim(caller.webContentsId, id),
   });
 }

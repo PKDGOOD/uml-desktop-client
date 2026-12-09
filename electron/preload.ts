@@ -47,5 +47,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     remove(key: string): Promise<void> { return ipcRenderer.invoke('ipc:history-remove', key); },
     move(from: string, to: string): Promise<void> { return ipcRenderer.invoke('ipc:history-move', from, to); },
     list(prefix: string): Promise<{ key: string; bytes: number }[]> { return ipcRenderer.invoke('ipc:history-list', prefix); },
+    claimSession(sessionId: string): Promise<void> { return ipcRenderer.invoke('ipc:history-session', sessionId); },
   },
 });
