@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, shell, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'electron';
 import path from 'path';
 import { nativeDocumentDialogs, registerFileIOHandlers } from './fileIO';
 import { registerRecentProjectsHandlers, rememberRecentProject } from './recentProjects';
 import { DocumentService } from './documentService';
 import { DocumentHandles } from './documentHandles';
-import { appUrlMatcher, type CallerPolicy } from './ipcPolicy';
+import { appUrlMatcher, type CallerPolicy, type IpcRegistrar } from './ipcPolicy';
+import { CLOSE_BUTTONS, SAVE_BEFORE_CLOSE, UNLOAD_BUTTONS, closeDecision, registerCloseHandlers } from './closeGuard';
 import { guardWebContents, isAllowedExternalUrl } from './navigationPolicy';
 import { HistoryFileStorage, registerHistoryHandlers } from './historyStorage';
 
@@ -62,15 +63,29 @@ function createWindow() {
     if (details.isMainFrame && !details.isSameDocument) documents.forget(contentsId);
   });
 
+  // A07.04: a window close asks Save / Don't Save / Cancel. Save lets the
+  // renderer save and then close through ipc:close-window; a canceled or failed
+  // save keeps the window. Any other unload (reload, navigation) only offers to
+  // stay or leave, because Save would close the window instead of continuing it.
+  let closing = false;
+  mainWindow.on('close', () => { closing = true; });
   mainWindow.webContents.on('will-prevent-unload', (event) => {
     if (!mainWindow) return;
-    const choice = dialog.showMessageBoxSync(mainWindow, {
+    const forClose = closing;
+    closing = false;
+    const decision = closeDecision(dialog.showMessageBoxSync(mainWindow, forClose ? {
       type: 'warning', title: 'Unsaved changes',
-      message: 'Close without saving your changes?',
+      message: 'Save your changes before closing?',
+      detail: 'Your changes are lost if you close without saving.',
+      buttons: [...CLOSE_BUTTONS], defaultId: 0, cancelId: 2,
+    } : {
+      type: 'warning', title: 'Unsaved changes',
+      message: 'Leave this page without saving your changes?',
       detail: 'Choose Keep editing to return to the project and save it.',
-      buttons: ['Keep editing', 'Close without saving'], defaultId: 0, cancelId: 0,
-    });
-    if (choice === 1) event.preventDefault();
+      buttons: [...UNLOAD_BUTTONS], defaultId: 0, cancelId: 0,
+    }), forClose);
+    if (decision === 'close') event.preventDefault();
+    else if (decision === 'save') mainWindow.webContents.send(SAVE_BEFORE_CLOSE);
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {
@@ -87,6 +102,9 @@ function createWindow() {
 app.whenReady().then(() => {
   registerFileIOHandlers(callerPolicy, documents);
   registerRecentProjectsHandlers(callerPolicy);
+  registerCloseHandlers(callerPolicy, (id) => {
+    for (const win of BrowserWindow.getAllWindows()) if (win.webContents.id === id) win.close();
+  }, ipcMain as unknown as IpcRegistrar);
   // A08.01: device history lives in the app's own user data folder, keyed by project ID.
   registerHistoryHandlers(callerPolicy, new HistoryFileStorage(path.join(app.getPath('userData'), 'history')));
   createWindow();

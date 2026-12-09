@@ -66,4 +66,9 @@ Changes are documented here before a tagged release. The package version `0.1.0`
 - Desktop saves to the same file run one at a time in order, and an older save can no longer finish after, and overwrite, a newer one. Each save is acknowledged with the exact revision written, and only that revision is marked saved; a save still waiting when its window closes or reloads writes nothing.
 - Desktop Save no longer overwrites a project file that another program changed, deleted or replaced since it was opened or last saved. It reports the conflict, writes nothing and marks the project unsaved (even with no edits, so closing or opening another project still warns), and the next Save asks where to keep it.
 
+- Saving marks the project saved only when the desktop app confirms that exact save: edits made during a save stay unsaved, a canceled or failed save never clears the unsaved state, and a second Save during a save waits and then saves the newer edits.
+- Save As (desktop, Cmd/Ctrl+Shift+S) saves a copy as a separate project with its own identity; the original file stays as it was, and a canceled or failed Save As keeps working on the original.
+- New, Open, Examples and closing the window ask Save / Don't Save / Cancel when there are unsaved changes. Save continues only after the save is confirmed; a failed or canceled save keeps the project (and the window) open, and in the browser a download request never continues on its own.
+- An Open that fails, is refused or is canceled at any step leaves the current project, its tabs, drafts and file exactly as they were.
+- Replacing the project releases the old file, and a save still finishing for the old project can no longer mark the new one saved or write it.
 Model/DSL information loss, containment changes, invalid property inputs, reference validation and security hardening remain open. See [known limitations](docs/known-limitations.md). These are not claimed fixed by repository preparation.

@@ -23,12 +23,15 @@ import { createExampleProject, createProject } from './engine/projectFactory';
 import { CreateDialog } from './components/project/CreateDialog';
 import { HistoryDialog } from './components/project/HistoryDialog';
 import { ConflictDialog } from './components/project/ConflictDialog';
+import type { ConflictChoice, TextModelConflict } from './engine/textModelConflicts';
+import { openProjectContent } from './engine/openProject';
+import { ExportEngine } from './engine/exportEngine';
+import { ProjectFiles, saveNotice, type DocumentRef, type NativeProjectFiles, type SaveResult } from './engine/projectFiles';
+import { guardLeave, type LeaveChoice } from './engine/leaveGuard';
+import { UnsavedChangesDialog } from './components/project/UnsavedChangesDialog';
+import { checkProjectData, writeProjectFile } from './parser/project/projectFileIO';
 import { DeleteNodeDialog } from './components/project/DeleteNodeDialog';
 import { deleteWithProtection, deletionImpact, type DeletionImpact } from './engine/history/protectedDelete';
-import { findTextModelConflicts, resolveTextModelConflicts, type ConflictChoice, type TextModelConflict } from './engine/textModelConflicts';
-import { ExportEngine } from './engine/exportEngine';
-import { handleSaveConflict } from './engine/saveConflict';
-import { checkProjectData, readProjectFile, writeProjectFile } from './parser/project/projectFileIO';
 import { HistoryStore, type HistoryRecord } from './engine/history/historyStore';
 import { checkpointCapture, historyBackendFor, takeSnapshot } from './engine/history/projectHistory';
 import { prepareRestore } from './engine/history/restoreSnapshot';
@@ -52,26 +55,14 @@ import type {
 // Electron API type (exposed via preload)
 // =============================================================================
 
-/** A project file the main process approved through a native dialog (A06.02). */
-interface DocumentRef {
-  handle: string;
-  name: string;
-}
-
-/** The main process's answer to one save (A06.04): it names the exact request. */
-type SaveOutcome =
-  | { status: 'saved'; sequence: number; revision: number }
-  | { status: 'superseded'; newerSequence: number; sequence: number; revision: number }
-  | { status: 'conflict'; change: 'modified' | 'deleted' | 'replaced'; sequence: number; revision: number };
-
-interface ElectronAPI {
+interface ElectronAPI extends NativeProjectFiles {
   saveExport(name: string, format: 'svg' | 'png', data: string): Promise<boolean>;
   openProject(): Promise<(DocumentRef & { content: string }) | null>;
-  saveProjectAs(suggestedName: string, data: string, sequence: number, revision: number):
-    Promise<(DocumentRef & { saved: SaveOutcome }) | null>;
-  saveProject(handle: string, data: string, sequence: number, revision: number): Promise<SaveOutcome>;
-  releaseDocument(handle: string): Promise<void>;
   getRecentProjects(): Promise<string[]>;
+  /** The user chose Save in the window's close question (A07.04); returns an unsubscribe function. */
+  onSaveBeforeClose(callback: () => void): () => void;
+  /** Closes the window; it asks again if the project became unsaved meanwhile. */
+  closeWindow(): Promise<void>;
   history: HistoryIpc;
 }
 
@@ -106,9 +97,14 @@ const App: React.FC = () => {
   const diagramStore = useDiagramStore();
 
   const [projectDocument, setProjectDocument] = useState<DocumentRef | null>(null);
-  const projectDocumentRef = useRef<DocumentRef | null>(null);
-  /** Orders this window's save requests; never reset, so it outlives project sessions. */
-  const saveSequenceRef = useRef(0);
+  // One owner for the file destination and every save request (A07.01).
+  const filesRef = useRef<ProjectFiles | null>(null);
+  filesRef.current ??= new ProjectFiles({
+    native: window.electronAPI,
+    download: downloadProject,
+    serialize: (document) => writeProjectFile(document, WRITER),
+    onDocumentChange: setProjectDocument,
+  });
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
   const [selectedElement, setSelectedElement] = useState<DiagramElement | null>(null);
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
@@ -130,6 +126,19 @@ const App: React.FC = () => {
   // A08.09: a pending folder/diagram deletion, bound to the session it was asked for.
   const [deletion, setDeletion] = useState<{ impact: DeletionImpact; session: ProjectSession; busy: boolean; error?: string } | null>(null);
   const fileBusyRef = useRef(false);
+  // Open, Export and Save can nest (Save from the unsaved-changes question during Open).
+  const busyCountRef = useRef(0);
+  const beginBusy = useCallback(() => {
+    busyCountRef.current++;
+    fileBusyRef.current = true;
+    setFileBusy(true);
+  }, []);
+  const endBusy = useCallback(() => {
+    busyCountRef.current = Math.max(0, busyCountRef.current - 1);
+    if (busyCountRef.current > 0) return;
+    fileBusyRef.current = false;
+    setFileBusy(false);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Unapplied property-form input is settled before selection, tab, save or undo move on (A05.02).
   const formGuardRef = useRef<PendingFormGuard | null>(null);
@@ -208,9 +217,11 @@ const App: React.FC = () => {
     store.reset();
     const firstId = Object.keys(project.diagrams)[0];
     if (firstId) store.openDiagram(firstId);
-    if (projectDocumentRef.current?.handle !== document?.handle) releaseDocument(projectDocumentRef.current);
-    projectDocumentRef.current = document;
-    setProjectDocument(document);
+    // A07.08: the old handle is released, and saves still pending for the old
+    // project can no longer mark this one saved or give it a destination.
+    filesRef.current!.attach(session, document);
+    formGuardRef.current = null;
+    setRestoreSelection(undefined);
     setSelectedElement(null);
     setSelectedConnectorId(null);
     setActiveTool(null);
@@ -233,19 +244,73 @@ const App: React.FC = () => {
     canvasObserverRef.current.observe(node);
   }, []);
 
-  const confirmUnsavedChanges = useCallback(() => !workspaceRef.current?.dirty || window.confirm(
-    'You have unsaved changes. Continue without saving?',
-  ), []);
+  const runSave = useCallback(async (mode: 'save' | 'save-as'): Promise<SaveResult> => {
+    const files = filesRef.current!;
+    beginBusy();
+    setFileNotice({ text: 'Saving project…' });
+    try {
+      const result = await (mode === 'save-as' ? files.saveAs() : files.save());
+      setFileNotice(saveNotice(result));
+      return result;
+    } finally {
+      endBusy();
+    }
+  }, [beginBusy, endBusy]);
 
+  // A07.04: Save / Don't Save / Cancel before New, Open or Examples replace the project.
+  const [leavePrompt, setLeavePrompt] = useState<{ action: string; resolve: (choice: LeaveChoice) => void } | null>(null);
+  const leaveProject = useCallback(async (action: string): Promise<'continue' | 'saved' | 'stay'> => {
+    const decision = await guardLeave({
+      isDirty: () => Boolean(workspaceRef.current?.dirty),
+      ask: () => new Promise<LeaveChoice>((resolve) => setLeavePrompt({ action, resolve })),
+      save: () => runSave('save'),
+      formPending: () => Boolean(formGuardRef.current?.isDirty()),
+      settleForm: resolvePendingForm,
+    });
+    if (!decision.proceed) {
+      if (decision.notice) setFileNotice(decision.notice);
+      return 'stay';
+    }
+    return decision.saved ? 'saved' : 'continue';
+  }, [resolvePendingForm, runSave]);
+  const confirmLeave = useCallback(async (action: string) => (await leaveProject(action)) !== 'stay', [leaveProject]);
+
+  // Closing the window: the main process asks Save / Don't Save / Cancel whenever
+  // this handler prevents the unload, including for unapplied form input.
   useEffect(() => {
-    if (!projectStore.dirty) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!workspaceRef.current?.dirty && !formGuardRef.current?.isDirty()) return;
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', beforeUnload);
     return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [projectStore.dirty]);
+  }, []);
+
+  // Save was chosen in the close question: close only after a confirmed save
+  // with nothing newer unsaved; a canceled or failed save keeps the window open.
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api) return;
+    return api.onSaveBeforeClose(() => {
+      void (async () => {
+        if (!(await resolvePendingForm())) return;
+        if (workspaceRef.current?.dirty) {
+          const result = await runSave('save');
+          if (result.status !== 'saved' || result.dirty) {
+            if (result.status === 'saved') setFileNotice({ text: 'Saved, but newer edits are still unsaved, so the window stayed open.', error: true });
+            return;
+          }
+        }
+        // Input typed into the inspector during the save is not in the file.
+        if (formGuardRef.current?.isDirty()) {
+          setFileNotice({ text: 'Saved, but the property form has unapplied changes, so the window stayed open.', error: true });
+          return;
+        }
+        await api.closeWindow();
+      })();
+    });
+  }, [resolvePendingForm, runSave]);
 
   const handleNewProject = useCallback(() => {
     if (!fileBusyRef.current) setCreateMode('project');
@@ -255,7 +320,7 @@ const App: React.FC = () => {
     if (fileBusyRef.current) return;
     if (!(await resolvePendingForm())) return;
     if (createMode === 'project') {
-      if (!confirmUnsavedChanges()) return;
+      if (!(await confirmLeave('create a new project'))) return;
       const problem = replaceProject(createProject(name), null);
       if (problem) {
         setFileNotice({ text: `Could not create the project: ${problem}`, error: true });
@@ -273,13 +338,13 @@ const App: React.FC = () => {
     }
     setCreateMode(null);
     setFileNotice(null);
-  }, [createMode, confirmUnsavedChanges, replaceProject, refreshWorkspace, resolvePendingForm]);
+  }, [createMode, confirmLeave, replaceProject, refreshWorkspace, resolvePendingForm]);
 
   const handleExamples = useCallback(async () => {
-    if (fileBusyRef.current || !(await resolvePendingForm()) || !confirmUnsavedChanges()) return;
+    if (fileBusyRef.current || !(await resolvePendingForm()) || !(await confirmLeave('load the examples'))) return;
     const problem = replaceProject(createExampleProject('Example Project'), null);
     setFileNotice(problem ? { text: `Could not load the examples: ${problem}`, error: true } : null);
-  }, [confirmUnsavedChanges, replaceProject, resolvePendingForm]);
+  }, [confirmLeave, replaceProject, resolvePendingForm]);
 
   const handleExport = useCallback(async (format: 'svg' | 'png') => {
     const id = useProjectStore.getState().activeDiagramId;
@@ -292,8 +357,7 @@ const App: React.FC = () => {
     }
     const diagram = session.sync.getDiagram();
     if (!diagram) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
+    beginBusy();
     try {
       const data = format === 'svg' ? ExportEngine.exportSVG(diagram) : await ExportEngine.exportPNG(diagram);
       if (window.electronAPI) {
@@ -303,79 +367,15 @@ const App: React.FC = () => {
       setFileNotice({ text: `${format.toUpperCase()} export ${window.electronAPI ? 'saved' : 'download started'}.` });
     } catch (error) {
       setFileNotice({ text: `Could not export: ${(error as Error).message}`, error: true });
-    } finally { fileBusyRef.current = false; setFileBusy(false); }
-  }, [resolvePendingForm]);
+    } finally { endBusy(); }
+  }, [beginBusy, endBusy, resolvePendingForm]);
 
-  const handleSaveProject = useCallback(async () => {
-    const workspace = workspaceRef.current;
-    if (!workspace || fileBusyRef.current) return;
+  const handleSaveProject = useCallback(async (mode: 'save' | 'save-as' = 'save') => {
+    // A save requested while another runs is queued by ProjectFiles; Open and Export block it.
+    if (!workspaceRef.current || (fileBusyRef.current && !filesRef.current!.saving)) return;
     if (!(await resolvePendingForm())) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
-    setFileNotice({ text: 'Saving project…' });
-    try {
-      const api = window.electronAPI;
-      const snapshot = workspace.documentSnapshot();
-      const serialized = writeProjectFile(snapshot.document, WRITER);
-      if (api) {
-        const sequence = ++saveSequenceRef.current;
-        const current = projectDocumentRef.current;
-        let outcome: SaveOutcome;
-        if (current) {
-          outcome = await api.saveProject(current.handle, serialized, sequence, snapshot.revision);
-        } else {
-          const saved = await api.saveProjectAs(workspace.project.metadata.name, serialized, sequence, snapshot.revision);
-          if (!saved) {
-            setFileNotice(null);
-            return;
-          }
-          // The project may have been replaced while the dialog was open.
-          if (workspaceRef.current !== workspace) {
-            releaseDocument(saved);
-            setFileNotice(null);
-            return;
-          }
-          projectDocumentRef.current = { handle: saved.handle, name: saved.name };
-          setProjectDocument(projectDocumentRef.current);
-          outcome = saved.saved;
-        }
-        if (outcome.status === 'conflict') {
-          // A06.05: the file is not the one this project was opened from or last saved
-          // to. Nothing was written; the next Save asks where to keep this version.
-          // (Reload/overwrite choices are A07.05.)
-          if (projectDocumentRef.current?.handle === current?.handle) {
-            releaseDocument(projectDocumentRef.current);
-            projectDocumentRef.current = null;
-            setProjectDocument(null);
-          }
-          setFileNotice({ text: handleSaveConflict(workspace, outcome.change), error: true });
-          return;
-        }
-        // Only an acknowledgment of exactly this request marks its revision saved.
-        if (outcome.status !== 'saved' || outcome.sequence !== sequence || outcome.revision !== snapshot.revision) {
-          setFileNotice({ text: 'A newer save replaced this one. Changes remain unsaved until it finishes.', error: true });
-          return;
-        }
-      } else {
-        downloadProject(serialized, snapshot.document.project.name);
-        // A browser request has no persistence acknowledgement. Keep the saved
-        // revision unchanged so blocked/cancelled downloads retain dirty guards.
-        setFileNotice({ text: workspace.dirty
-          ? 'Download requested (.uml.json). Verify the file; changes remain unsaved.'
-          : 'Download requested (.uml.json). Verify the file before closing.' });
-        return;
-      }
-      workspace.markSaved(snapshot.revision, snapshot.document.project.updatedAt);
-      setFileNotice({ text: workspace.dirty
-        ? 'Saved. Newer edits are still unsaved.'
-        : 'Project saved.' });
-    } catch (error) {
-      setFileNotice({ text: `Could not save project: ${(error as Error).message}`, error: true });
-    } finally {
-      fileBusyRef.current = false;
-      setFileBusy(false);
-    }
-  }, []);
+    await runSave(mode);
+  }, [resolvePendingForm, runSave]);
 
   // A08.07: the current work is stored as a pre-restore snapshot before anything is replaced.
   const handleRestoreRecord = useCallback(async (record: HistoryRecord) => {
@@ -384,7 +384,7 @@ const App: React.FC = () => {
     const { project } = await prepareRestore(history.store, workspace, record, WRITER);
     if (workspaceRef.current !== workspace) throw new Error('The project changed while restoring; nothing was restored.');
     // A new session: undo history starts empty instead of mixing the two documents.
-    const problem = replaceProject(project, projectDocumentRef.current, workspace.projectId);
+    const problem = replaceProject(project, filesRef.current!.document, workspace.projectId);
     // The dialog stays open and shows why; the current project is untouched.
     if (problem) throw new Error(`This snapshot cannot be restored: ${problem}`);
     workspaceRef.current?.markUnsaved();
@@ -403,42 +403,19 @@ const App: React.FC = () => {
     })
   ), []);
 
+  /** A07.06: the active project stays as it is unless the candidate opens. */
   const loadProjectContent = useCallback(async (content: string, document: DocumentRef | null): Promise<boolean> => {
-    const result = readProjectFile(content, { createId: () => crypto.randomUUID() });
-    if (!result.success) {
-      setFileNotice({ text: `Could not open project: ${result.errors.map((error) => error.message).join('; ')}`, error: true });
-      return false;
-    }
-    // Check after reading so edits made while the picker/read was pending are protected.
-    if (!confirmUnsavedChanges()) return false;
-    const { projectId, migrated, invalidDrafts } = result.data;
-    let { project } = result.data;
-    const conflicts = findTextModelConflicts(project);
-    if (conflicts.length > 0) {
-      const choices = await askConflictChoices(conflicts);
-      if (!choices) {
-        setFileNotice({ text: 'Open cancelled. Your current project is unchanged.' });
-        return false;
-      }
-      project = resolveTextModelConflicts(project, conflicts, choices);
-    }
-    const problem = replaceProject(project, document, projectId);
-    if (problem) {
-      setFileNotice({ text: `Could not open project: ${problem}`, error: true });
-      return false;
-    }
-    // A migrated file is not on disk in the new format yet (ADR 0001 §3), and a
-    // resolved conflict is a choice the file does not hold yet.
-    if (migrated || conflicts.length > 0) workspaceRef.current?.markUnsaved();
-    const drafts = invalidDrafts.length > 0
-      ? ` ${invalidDrafts.length} diagram${invalidDrafts.length > 1 ? 's have' : ' has'} DSL errors; the canvas shows the last valid diagram.`
-      : '';
-    const resolved = conflicts.length > 0 && !migrated ? ' Save to keep your text/diagram choice in the file.' : '';
-    setFileNotice({ text: (migrated
-      ? 'Opened a project saved by an older version. Save to upgrade the file.'
-      : 'Project opened.') + resolved + drafts });
-    return true;
-  }, [askConflictChoices, confirmUnsavedChanges, replaceProject]);
+    const result = await openProjectContent(content, {
+      createId: () => crypto.randomUUID(),
+      confirmLeave: () => leaveProject('open another project'),
+      askConflictChoices,
+      activate: (project, projectId) => replaceProject(project, document, projectId),
+      markUnsaved: () => workspaceRef.current?.markUnsaved(),
+    });
+    if (result.status === 'kept') return false;
+    setFileNotice({ text: result.notice, error: result.status === 'invalid' });
+    return result.status === 'opened';
+  }, [askConflictChoices, leaveProject, replaceProject]);
 
   const handleOpenProject = useCallback(async () => {
     if (fileBusyRef.current) return;
@@ -448,9 +425,12 @@ const App: React.FC = () => {
       fileInputRef.current?.click();
       return;
     }
-    fileBusyRef.current = true;
-    setFileBusy(true);
+    beginBusy();
     try {
+      // Asked before the picker, so a save chosen here is on disk before the
+      // file is read (it may be the same file). The question is asked again
+      // after reading only if something changed while the picker was open.
+      if (!(await confirmLeave('open another project'))) return;
       const opened = await api.openProject();
       if (opened && !(await loadProjectContent(opened.content, { handle: opened.handle, name: opened.name }))) {
         releaseDocument(opened);
@@ -458,27 +438,24 @@ const App: React.FC = () => {
     } catch (error) {
       setFileNotice({ text: `Could not open project: ${(error as Error).message}`, error: true });
     } finally {
-      fileBusyRef.current = false;
-      setFileBusy(false);
+      endBusy();
     }
-  }, [loadProjectContent, resolvePendingForm]);
+  }, [beginBusy, confirmLeave, endBusy, loadProjectContent, resolvePendingForm]);
 
   const handleBrowserFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file || fileBusyRef.current) return;
     if (!(await resolvePendingForm())) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
+    beginBusy();
     try {
       await loadProjectContent(await file.text(), null);
     } catch (error) {
       setFileNotice({ text: `Could not open project: ${(error as Error).message}`, error: true });
     } finally {
-      fileBusyRef.current = false;
-      setFileBusy(false);
+      endBusy();
     }
-  }, [loadProjectContent, resolvePendingForm]);
+  }, [beginBusy, endBusy, loadProjectContent, resolvePendingForm]);
 
   const handleDslChange = useCallback((text: string) => {
     const id = useProjectStore.getState().activeDiagramId;
@@ -528,7 +505,7 @@ const App: React.FC = () => {
       const key = event.key.toLowerCase();
       if (key === 's' || key === 'o') {
         event.preventDefault();
-        if (key === 's') void handleSaveProject();
+        if (key === 's') void handleSaveProject(event.shiftKey ? 'save-as' : 'save');
         else void handleOpenProject();
         return;
       }
@@ -672,6 +649,8 @@ const App: React.FC = () => {
 
   return (
     <div className="app-shell">
+      {leavePrompt && <UnsavedChangesDialog projectName={projectData?.metadata.name ?? ''} action={leavePrompt.action}
+        browser={!window.electronAPI} onChoose={(choice) => { leavePrompt.resolve(choice); setLeavePrompt(null); }} />}
       {formPrompt && <PendingFormDialog label={formPrompt.label}
         onChoose={(choice) => { formPrompt.resolve(choice); setFormPrompt(null); }} />}
       {createMode && <CreateDialog mode={createMode} tree={projectStore.tree} onCancel={() => setCreateMode(null)} onCreate={handleCreate} />}
@@ -703,7 +682,9 @@ const App: React.FC = () => {
         <button onClick={() => setCreateMode('diagram')} disabled={fileBusy} className="menu-button">+ Diagram</button>
         <button onClick={handleExamples} disabled={fileBusy} className="menu-button">Examples</button>
         <button onClick={handleOpenProject} disabled={fileBusy} title="Open project (Cmd/Ctrl+O)" className="menu-button">Open</button>
-        <button onClick={handleSaveProject} disabled={fileBusy} title="Save project (Cmd/Ctrl+S)" className="menu-button">{fileBusy ? 'Working…' : 'Save'}</button>
+        <button onClick={() => handleSaveProject()} disabled={fileBusy} title="Save project (Cmd/Ctrl+S)" className="menu-button">{fileBusy ? 'Working…' : 'Save'}</button>
+        {window.electronAPI && <button onClick={() => handleSaveProject('save-as')} disabled={fileBusy}
+          title="Save a copy as a separate project (Cmd/Ctrl+Shift+S)" className="menu-button">Save As…</button>}
         <button
           onClick={handleUndo}
           disabled={!activeSession?.history.canUndo()}

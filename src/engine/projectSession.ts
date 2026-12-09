@@ -47,7 +47,11 @@ function updateTreeNode(nodes: ProjectTreeNode[], id: string, name: string, type
 /** Owns drafts and history independently of which tab is currently visible. */
 export class ProjectSession {
   project: ProjectData;
-  readonly projectId: string;
+  /** Durable project identity; Save As gives the copy a new one (A07.02). */
+  get projectId(): string {
+    return this.identity;
+  }
+  private identity: string;
   revision = 0;
   private savedRevision = 0;
   private sessions = new Map<string, DiagramSession>();
@@ -55,7 +59,7 @@ export class ProjectSession {
 
   constructor(project: ProjectData, private readonly onChange: () => void, options: ProjectSessionOptions = {}) {
     this.project = structuredClone(project);
-    this.projectId = options.projectId ?? crypto.randomUUID();
+    this.identity = options.projectId ?? crypto.randomUUID();
   }
 
   /** Syntax and rule errors of a diagram's current text; empty when the text is valid. */
@@ -315,9 +319,29 @@ export class ProjectSession {
     };
   }
 
-  markSaved(revision: number, updatedAt: string): void {
+  /**
+   * Records that the file now holds the snapshot taken at `revision` (A07.01).
+   * An acknowledgment older than one already recorded, or for a revision this
+   * session never reached, changes nothing: a late answer for an older save
+   * cannot move the saved point backwards. Returns whether it was recorded.
+   */
+  markSaved(revision: number, updatedAt: string): boolean {
+    if (this.disposed || revision < this.savedRevision || revision > this.revision) return false;
     this.savedRevision = revision;
     this.project = { ...this.project, metadata: { ...this.project.metadata, updatedAt } };
+    this.onChange();
+    return true;
+  }
+
+  /**
+   * The session now edits a copy saved under a new identity (A07.02). The
+   * diagrams, drafts and undo history carry over; only the project ID changes.
+   */
+  adoptIdentity(projectId: string, createdAt?: string): void {
+    if (this.disposed) return;
+    this.identity = projectId;
+    // The copy's own creation time; device history is keyed by it until A08.01 keys it by project ID.
+    if (createdAt) this.project = { ...this.project, metadata: { ...this.project.metadata, createdAt } };
     this.onChange();
   }
 

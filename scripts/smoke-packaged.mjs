@@ -184,7 +184,7 @@ async function click(page, text, selector = 'button') {
   })()`));
 }
 
-async function create(page, button, name) {
+async function fillCreate(page, button, name) {
   await click(page, button, '.app-menubar button');
   await until('create dialog', () => page.evaluate('!!document.querySelector("dialog[open] #create-name")'));
   await page.evaluate(`(() => {
@@ -193,7 +193,16 @@ async function create(page, button, name) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await click(page, 'Create', 'dialog button');
-  await until('dialog closed', () => page.evaluate('!document.querySelector("dialog[open]")'));
+}
+
+/** Creates a project or diagram; an unsaved-changes question (A07.04) is answered Don't Save. */
+async function create(page, button, name) {
+  await fillCreate(page, button, name);
+  await until('dialog closed', () => page.evaluate(`(() => {
+    const unsaved = document.querySelector('dialog[open][aria-labelledby="unsaved-title"]');
+    if (unsaved) { [...unsaved.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Don\u2019t Save').click(); return false; }
+    return !document.querySelector('dialog[open]');
+  })()`));
 }
 
 async function replaceEditor(page, text) {
@@ -358,10 +367,21 @@ try {
     assert.equal(browserState.dirty, true, 'F5: a blocked download must retain unsaved state.');
     assert.match(browserState.notice, /Download requested.*Verify the file.*unsaved/);
     report.checks.push('Blocked browser download preserves dirty state');
+    // A07.04: in the browser, Save in the unsaved-changes question only requests a download, so New does not continue.
+    await fillCreate(browser, 'New', 'Browser replaced too early');
+    await until('unsaved question', () => browser.evaluate('!!document.querySelector(\'dialog[open][aria-labelledby="unsaved-title"]\')'));
+    await click(browser, 'Save', 'dialog[aria-labelledby="unsaved-title"] button');
+    await until('guard download requested', () => browser.evaluate('window.__blockedDownloads === 2'));
+    await click(browser, 'Cancel', 'dialog[open] button');
+    await until('create dialog closed', () => browser.evaluate('!document.querySelector("dialog[open]")'));
+    const kept = await browser.evaluate(`({ dirty: !!document.querySelector('.dirty-dot'),
+      name: document.querySelector('.project-chip span')?.textContent })`);
+    assert.deepEqual(kept, { dirty: true, name: 'Browser blocked download' });
+    report.checks.push('Browser download request from the unsaved-changes question does not replace the project');
     await create(browser, 'New', 'Browser clean project');
     assert.equal(await browser.evaluate('!!document.querySelector(".dirty-dot")'), false);
     await click(browser, 'Save', '.app-menubar button');
-    await until('clean download requested', () => browser.evaluate('window.__blockedDownloads === 2'));
+    await until('clean download requested', () => browser.evaluate('window.__blockedDownloads === 3'));
     const clean = await browser.evaluate(`({ dirty: !!document.querySelector('.dirty-dot'),
       notice: document.querySelector('.file-notice')?.textContent })`);
     assert.equal(clean.dirty, false);

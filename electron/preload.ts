@@ -31,6 +31,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getRecentProjects(): Promise<string[]> {
     return ipcRenderer.invoke('ipc:get-recent-projects');
   },
+  // A07.04: the user chose Save in the close question; the page saves, then closes.
+  onSaveBeforeClose(callback: () => void): () => void {
+    const listener = () => callback();
+    ipcRenderer.on('app:save-before-close', listener);
+    return () => { ipcRenderer.removeListener('app:save-before-close', listener); };
+  },
+  closeWindow(): Promise<void> {
+    return ipcRenderer.invoke('ipc:close-window');
+  },
   // Device history entries (A08.01), named by key inside the app's history folder.
   history: {
     read(key: string): Promise<string | null> { return ipcRenderer.invoke('ipc:history-read', key); },
